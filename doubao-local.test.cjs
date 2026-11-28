@@ -381,6 +381,51 @@ test('a missing download retries the existing result once and uploads it without
   assert.equal(requests.filter(endpoint=>!endpoint.endsWith('/progress')).length,2);
   assert.equal(JSON.parse(fs.readFileSync(state,'utf8')).stage,'uploaded');
 });
+test('a stuck Doubao download control recovers and uploads the selected original video',async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'doubao-download-fallback-'));
+  const config=path.join(root,'config.json'), state=path.join(root,'state.json');
+  const oldArgs=process.argv;
+  t.after(()=>{process.argv=oldArgs;fs.rmSync(root,{recursive:true,force:true});});
+  process.argv=['node','main.cjs',config];
+  const task={id:'stuck-download',state:'awaiting_video',account_label:'原账号'};
+  const title='豆包任务-'+task.id;
+  fs.writeFileSync(config,JSON.stringify({
+    deviceId:'mac',deviceToken:'test',serverUrl:'http://127.0.0.1',stateDirectory:'.',
+    downloadDirectory:root,accounts:[{label:task.account_label,quotaKey:'test'}],
+  }),{mode:0o600});
+  fs.writeFileSync(state,JSON.stringify({workerId:'mac',taskId:task.id,stage:'awaiting_video',canvasNodeId:'original'}));
+  t.mock.method(driver,'snapshot',async()=>[
+    {role:'AXPopUpButton',help:'⇧⌘,',title:task.account_label},
+    {role:'AXGroup',help:'双击编辑标题',parent:null},
+    {role:'AXStaticText',value:title,parent:1},
+    {role:'AXButton',title:'正在下载视频'},
+  ]);
+  const source='https://v26-vdl.doubao.com/test.mp4';
+  t.mock.method(driver,'ax',async request=>{
+    if(request.action==='canvas-node') return 'original';
+    if(request.action==='canvas-status') return 'ready';
+    assert.deepEqual(request,{action:'canvas-video-source',id:'original',title});
+    return source;
+  });
+  let uploads=0;
+  t.mock.method(global,'fetch',async (url,options)=>{
+    if(url.host==='v26-vdl.doubao.com'){
+      assert.equal(url.href,source);
+      assert.equal(options.redirect,'error');
+      return new Response(fixture());
+    }
+    if(url.pathname.endsWith('/claim')) return Response.json({task});
+    if(url.pathname.endsWith('/progress')) return Response.json({ok:true});
+    assert.equal(url.pathname,'/api/v1/doubao-local/tasks/'+task.id+'/video');
+    assert.equal(options.body.get('file').name,title+'.mp4');
+    uploads++;
+    return Response.json({state:'succeeded'});
+  });
+  await require('./worker/doubao-local/main.cjs').main();
+  assert.equal(uploads,1);
+  assert.equal(JSON.parse(fs.readFileSync(state,'utf8')).stage,'uploaded');
+});
+
 test('an unconfirmed submission reports the failure and checks the same node on resume without clicking generate',async t=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'doubao-resume-'));
   const config=path.join(root,'config.json');

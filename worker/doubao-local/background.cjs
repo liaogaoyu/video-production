@@ -144,6 +144,16 @@ class BackgroundAdapter {
         return selected.length===1 ? selected[0].dataset.id : null;
       })(${JSON.stringify(request.title)})`);
     }
+    if(request.action==='canvas-video-source') {
+      return this.connection.evaluate(`(({id,title}) => {
+        const headers=document.querySelectorAll('[title="双击编辑标题"]');
+        const nodes=[...document.querySelectorAll('.react-flow__node.selected[data-id]')]
+          .filter(node=>node.dataset.id===id && node.getClientRects().length);
+        if(headers.length!==1 || headers[0].firstElementChild?.textContent!==title || nodes.length!==1) return null;
+        const video=nodes[0].querySelector('video');
+        return video?.currentSrc || null;
+      })(${JSON.stringify({id:request.id,title:request.title})})`);
+    }
     if(request.action==='canvas-rejected') {
       return this.connection.evaluate(`(id => {
         const matches=[...document.querySelectorAll('.react-flow__node[data-id]')]

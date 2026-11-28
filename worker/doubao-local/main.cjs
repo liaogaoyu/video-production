@@ -2,6 +2,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const os = require('node:os');
+const { Readable, Transform } = require('node:stream');
+const { pipeline } = require('node:stream/promises');
 const driver = require('./driver.cjs');
 const pause = ms => new Promise(resolve=>setTimeout(resolve,ms));
 const transient = error => error.retryable || ['AbortError','TimeoutError'].includes(error.name) || error.cause?.code;
@@ -193,10 +195,10 @@ async function main() {
           await update(task,'failed','豆包当前任务节点明确显示视频生成失败');
           state.stage='failed';save();console.log('豆包生成失败，已确认终态，结束本次账号锁定。');return;
         }
-        if(!driver.busy(nodes) && driver.hasVideoDownload(nodes)) {
+        const status=await driver.ax({action:'canvas-status',id:state.canvasNodeId});
+        if(!driver.busy(nodes) && (status==='ready' || driver.hasVideoDownload(nodes))) {
           complete=true; break;
         }
-        const status=await driver.ax({action:'canvas-status',id:state.canvasNodeId});
         if(status==='unknown' && !driver.busy(nodes)) {
           missingStatusSince ??= Date.now();
           if(Date.now()-missingStatusSince>=90000) {
@@ -219,10 +221,45 @@ async function main() {
     }
     const downloadDirectory=path.resolve(config.downloadDirectory || path.join(os.homedir(),'Downloads'));
     const downloaded=()=>fs.readdirSync(downloadDirectory).filter(name=>name.includes(task.id)&&/\.mp4$/i.test(name));
+    async function recoverVideoDownload() {
+      if(!state.canvasNodeId || downloaded().length || await driver.ax({action:'canvas-status',id:state.canvasNodeId})!=='ready') return false;
+      const source=await driver.ax({action:'canvas-video-source',id:state.canvasNodeId,title:'豆包任务-'+task.id});
+      if(!source) return false;
+      const url=new URL(source);
+      if(url.protocol!=='https:' || !/^v\d+-vdl\.doubao\.com$/.test(url.hostname) || url.username || url.password || url.port) return false;
+
+      const response=await fetch(url,{redirect:'error',signal:AbortSignal.timeout(30000)});
+      if(!response.ok || !response.body)
+        throw Object.assign(Error('豆包成片下载失败（HTTP '+response.status+'）'),{retryable:true});
+      const tempDir=fs.mkdtempSync(path.join(downloadDirectory,'.storydock-video-'));
+      const temporary=path.join(tempDir,'video.mp4');
+      try {
+        let size=0;
+        const limit=new Transform({transform(chunk, encoding, callback) {
+          size+=chunk.length;
+          if(size>500*1024*1024) callback(Error('视频超过500MB'));
+          else callback(null,chunk);
+        }});
+        await pipeline(Readable.fromWeb(response.body),limit,fs.createWriteStream(temporary,{mode:0o600}));
+        require('../../server/video-export.cjs').inspectMp4File(temporary);
+        if(downloaded().length) return false;
+        const destination=path.join(downloadDirectory,'豆包任务-'+task.id+'.mp4');
+        try { fs.linkSync(temporary,destination); }
+        catch(error) { if(error.code==='EEXIST') return false; throw error; }
+        state.videoFile=destination;
+        state.stage='uploading';
+        save();
+        return true;
+      } finally {
+        fs.rmSync(tempDir,{recursive:true,force:true});
+      }
+    }
     async function requestDownload() {
       const nodes=await resultNode(task);
-      if(driver.busy(nodes) || !driver.hasVideoDownload(nodes))
+      if(driver.busy(nodes) || !driver.hasVideoDownload(nodes)) {
+        if(!driver.busy(nodes) && await recoverVideoDownload()) return;
         throw Object.assign(Error('原任务的下载控件尚未就绪'),{retryable:true});
+      }
       if(!downloaded().length)
         await driver.ax({action:'click',role:'AXButton',label:'下载视频',
           canvasNodeId:state.canvasNodeId,canvasNodeTitle:'豆包任务-'+task.id});
@@ -230,8 +267,10 @@ async function main() {
     if(['awaiting_video','downloading'].includes(state.stage)) await report('downloading');
     if(state.stage==='awaiting_video') {
       if(!downloaded().length) await requestDownload();
-      state.downloadRetried=false;
-      state.stage='downloading';save();
+      if(state.stage!=='uploading') {
+        state.downloadRetried=false;
+        state.stage='downloading';save();
+      }
     }
     while(state.stage==='downloading') {
       const deadline=Date.now()+180000;
@@ -253,8 +292,11 @@ async function main() {
       if(state.stage==='uploading') break;
       const unfinished=fs.readdirSync(downloadDirectory).some(name=>
         name.includes(task.id)&&/\.(crdownload|download|part|tmp)$/i.test(name));
-      if(state.downloadRetried || unfinished || downloaded().length)
+      if(state.downloadRetried || unfinished || downloaded().length) {
+        const nodes=await resultNode(task);
+        if(!driver.busy(nodes) && await recoverVideoDownload()) break;
         throw Error('未找到包含任务编号的完整 MP4，保留账号锁，请检查下载位置');
+      }
       await requestDownload();
       state.downloadRetried=true;save();
     }
