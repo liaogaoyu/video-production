@@ -10,6 +10,8 @@ import {
   Input,
   InputNumber,
   Modal,
+  Pagination,
+  Select,
   Space,
   Tag,
   Typography,
@@ -36,7 +38,10 @@ import { downloadExport } from "./project-export";
 import { PromptMentions } from "./prompt-mentions";
 import { ReferenceTags } from "./reference-tags";
 import { formatPromptForReading } from "./prompt-layout.mjs";
+import { findItemPage, paginateItems } from "./pagination.mjs";
 import type { Episode, Job, Shot } from "./types";
+
+const EPISODE_PAGE_SIZE = 20;
 
 function episodeLabel(e: Episode) {
   return `第 ${e.number} 集 · ${e.title}`;
@@ -96,7 +101,12 @@ export function ShotsPage() {
   const [naming, setNaming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [erasing, setErasing] = useState(false);
+  const [episodePage, setEpisodePage] = useState(1);
+  const [shotPage, setShotPage] = useState(1);
+  const [shotPageSize, setShotPageSize] = useState(20);
   const episodeStripRef = useRef<HTMLDivElement>(null);
+  const railListRef = useRef<HTMLDivElement>(null);
+  const pendingFocusShotRef = useRef("");
 
   const sortedEpisodes = useMemo(
     () => [...(episodes || [])].sort((a, b) => a.number - b.number),
@@ -117,15 +127,36 @@ export function ShotsPage() {
         .sort((a, b) => a.number - b.number),
     [shots, current],
   );
+  const episodePaging = paginateItems(sortedEpisodes, episodePage, EPISODE_PAGE_SIZE);
+  const pagedEpisodes = episodePaging.items;
+  const shotPaging = paginateItems(episodeShots, shotPage, shotPageSize);
+  const pagedShots = shotPaging.items;
+  const pagedShotIds = pagedShots.map((s) => s.id);
   const selected =
     episodeShots.find((s) => s.id === selectedId) || episodeShots[0] || null;
   const checkedInEpisode = checked.filter((id) =>
     episodeShots.some((s) => s.id === id),
   );
+  const allPageChecked =
+    pagedShots.length > 0 && pagedShotIds.every((id) => checked.includes(id));
+  const somePageChecked =
+    pagedShotIds.some((id) => checked.includes(id)) && !allPageChecked;
+  const allEpisodeChecked =
+    episodeShots.length > 0 && checkedInEpisode.length === episodeShots.length;
 
   useEffect(() => {
     if (current && current.id !== episodeId) setEpisodeId(current.id);
   }, [current, episodeId]);
+  useEffect(() => {
+    if (current) {
+      setEpisodePage(
+        findItemPage(sortedEpisodes, (e) => e.id === current.id, EPISODE_PAGE_SIZE),
+      );
+    }
+  }, [current?.id]);
+  useEffect(() => {
+    if (episodePage !== episodePaging.page) setEpisodePage(episodePaging.page);
+  }, [episodePage, episodePaging.page]);
   useEffect(() => {
     const strip = episodeStripRef.current;
     const chip = strip?.querySelector(".is-active");
@@ -134,7 +165,7 @@ export function ShotsPage() {
     const bounds = strip.getBoundingClientRect();
     if (left < bounds.left) strip.scrollLeft += left - bounds.left;
     else if (right > bounds.right) strip.scrollLeft += right - bounds.right;
-  }, [current?.id]);
+  }, [current?.id, episodePage]);
   useEffect(() => {
     if (!selected) {
       setSelectedId("");
@@ -148,8 +179,20 @@ export function ShotsPage() {
     });
   }, [selected?.id, selected?.revision]);
   useEffect(() => {
+    setShotPage(1);
     setChecked((ids) => ids.filter((id) => episodeShots.some((s) => s.id === id)));
   }, [current?.id]);
+  useEffect(() => {
+    const pendingId = pendingFocusShotRef.current;
+    if (!pendingId || !episodeShots.some((s) => s.id === pendingId)) return;
+    setShotPage(
+      findItemPage(episodeShots, (s) => s.id === pendingId, shotPageSize),
+    );
+    pendingFocusShotRef.current = "";
+  }, [episodeShots, shotPageSize]);
+  useEffect(() => {
+    if (shotPage !== shotPaging.page) setShotPage(shotPaging.page);
+  }, [shotPage, shotPaging.page]);
 
   const latest = (shot: Shot) =>
     [...jobs].reverse().find((j) => j.sourceId === shot.id);
@@ -200,6 +243,7 @@ export function ShotsPage() {
   const switchEpisode = (id: string) => {
     setEpisodeId(id);
     setSelectedId("");
+    setShotPage(1);
     setChecked([]);
     go("shots", project!.id, id);
   };
@@ -291,6 +335,7 @@ export function ShotsPage() {
         duration: 15,
         prompt: "请填写本镜提示词",
       });
+      pendingFocusShotRef.current = created.id;
       await refreshProject();
       setSelectedId(created.id);
       message.success("已插入分镜");
@@ -398,66 +443,93 @@ export function ShotsPage() {
         </Space>
       </div>
 
-      <div className="episode-strip" ref={episodeStripRef}>
-        {sortedEpisodes.map((e) => {
-          const active = current?.id === e.id;
-          return (
-            <div
-              key={e.id}
-              className={"episode-chip" + (active ? " is-active" : "")}
-            >
-              <button
-                type="button"
-                className="episode-chip-main"
-                aria-current={active ? "true" : undefined}
-                onClick={() => switchEpisode(e.id)}
+      <div className="episode-strip-bar">
+        <div className="episode-strip" ref={episodeStripRef}>
+          {pagedEpisodes.map((e) => {
+            const active = current?.id === e.id;
+            return (
+              <div
+                key={e.id}
+                className={"episode-chip" + (active ? " is-active" : "")}
               >
-                <span className="episode-chip-index">EP {String(e.number).padStart(2, "0")}</span>
-                <span className="episode-chip-title">{e.title}</span>
-              </button>
-              {active && (
-                <Dropdown
-                  menu={{
-                    items: [
-                      {
-                        key: "rename",
-                        icon: <EditOutlined />,
-                        label: "重命名",
-                        onClick: () => renameEpisode(e),
-                      },
-                      {
-                        key: "delete",
-                        icon: <DeleteOutlined />,
-                        label: "删除分集",
-                        danger: true,
-                        onClick: () => deleteEpisode(e),
-                      },
-                    ],
-                  }}
-                  trigger={["click"]}
+                <button
+                  type="button"
+                  className="episode-chip-main"
+                  aria-current={active ? "true" : undefined}
+                  onClick={() => switchEpisode(e.id)}
                 >
-                  <button
-                    type="button"
-                    className="episode-chip-more"
-                    aria-label="分集操作"
-                    disabled={naming || busy}
+                  <span className="episode-chip-index">EP {String(e.number).padStart(2, "0")}</span>
+                  <span className="episode-chip-title">{e.title}</span>
+                </button>
+                {active && (
+                  <Dropdown
+                    menu={{
+                      items: [
+                        {
+                          key: "rename",
+                          icon: <EditOutlined />,
+                          label: "重命名",
+                          onClick: () => renameEpisode(e),
+                        },
+                        {
+                          key: "delete",
+                          icon: <DeleteOutlined />,
+                          label: "删除分集",
+                          danger: true,
+                          onClick: () => deleteEpisode(e),
+                        },
+                      ],
+                    }}
+                    trigger={["click"]}
                   >
-                    <MoreOutlined />
-                  </button>
-                </Dropdown>
-              )}
-            </div>
-          );
-        })}
-        <Button
-          type="dashed"
-          size="small"
-          icon={<PlusOutlined />}
-          onClick={addEpisode}
-          loading={naming}
-        >
-          新增分集
-        </Button>
+                    <button
+                      type="button"
+                      className="episode-chip-more"
+                      aria-label="分集操作"
+                      disabled={naming || busy}
+                    >
+                      <MoreOutlined />
+                    </button>
+                  </Dropdown>
+                )}
+              </div>
+            );
+          })}
+          <Button
+            type="dashed"
+            size="small"
+            icon={<PlusOutlined />}
+            onClick={addEpisode}
+            loading={naming}
+          >
+            新增分集
+          </Button>
+        </div>
+        {episodePaging.totalPages > 1 && (
+          <div className="episode-strip-controls">
+            <Select
+              size="small"
+              showSearch
+              optionFilterProp="label"
+              aria-label="快速跳转分集"
+              className="episode-jump-select"
+              value={current?.id}
+              options={sortedEpisodes.map((e) => ({
+                value: e.id,
+                label: `EP ${String(e.number).padStart(2, "0")} · ${e.title}`,
+              }))}
+              onChange={(id) => switchEpisode(id)}
+            />
+            <Pagination
+              simple
+              size="small"
+              current={episodePaging.page}
+              pageSize={EPISODE_PAGE_SIZE}
+              total={episodePaging.total}
+              onChange={setEpisodePage}
+            />
+          </div>
+        )}
       </div>
 
       <div className="storyboard-layout">
@@ -508,47 +580,64 @@ export function ShotsPage() {
 
           {!!episodeShots.length && (
             <div className="storyboard-rail-tools">
-              <Checkbox
-                checked={
-                  !!episodeShots.length &&
-                  checkedInEpisode.length === episodeShots.length
-                }
-                indeterminate={
-                  checkedInEpisode.length > 0 &&
-                  checkedInEpisode.length < episodeShots.length
-                }
-                onChange={(e) =>
-                  setChecked(
-                    e.target.checked ? episodeShots.map((s) => s.id) : [],
-                  )
-                }
-              >
-                全选本集
-              </Checkbox>
+              <Space size={6} wrap>
+                <Checkbox
+                  checked={allPageChecked}
+                  indeterminate={somePageChecked}
+                  onChange={(e) =>
+                    setChecked((ids) =>
+                      e.target.checked
+                        ? [...new Set([...ids, ...pagedShotIds])]
+                        : ids.filter((id) => !pagedShotIds.includes(id)),
+                    )
+                  }
+                >
+                  {shotPaging.totalPages > 1 ? "全选本页" : "全选本集"}
+                </Checkbox>
+                {shotPaging.totalPages > 1 && !allEpisodeChecked && (
+                  <Button
+                    type="link"
+                    size="small"
+                    onClick={() =>
+                      setChecked((ids) => [
+                        ...new Set([...ids, ...episodeShots.map((s) => s.id)]),
+                      ])
+                    }
+                  >
+                    全选本集 ({episodeShots.length})
+                  </Button>
+                )}
+              </Space>
               {checkedInEpisode.length > 0 && (
-                <Button type="link" size="small" onClick={() => setChecked([])}>
-                  清空选择
-                </Button>
+                <Space size={4}>
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    已选 {checkedInEpisode.length}
+                  </Typography.Text>
+                  <Button type="link" size="small" onClick={() => setChecked([])}>
+                    清空选择
+                  </Button>
+                </Space>
               )}
             </div>
           )}
 
-          <div className="storyboard-rail-list">
+          <div className="storyboard-rail-list" ref={railListRef}>
             {!episodeShots.length && (
               <Blank text={current ? "本集还没有分镜" : "请先新增分集"} />
             )}
-            {episodeShots.map((s, index) => {
+            {pagedShots.map((s, index) => {
+              const globalIndex = shotPaging.startIndex + index;
               const st = statusOf(s);
               const video = videoOf(s);
               const reference = assets.find(a=>s.refAssetIds.includes(a.id)&&a.image);
               const on = checked.includes(s.id);
               return (
                 <div key={s.id} className="storyboard-shot-block">
-                  {index > 0 && (
+                  {globalIndex > 0 && (
                     <button
                       type="button"
                       className="shot-insert"
-                      onClick={() => insertShot(episodeShots[index - 1].id)}
+                      onClick={() => insertShot(episodeShots[globalIndex - 1].id)}
                     >
                       + 插入分镜
                     </button>
@@ -590,18 +679,44 @@ export function ShotsPage() {
                 </div>
               );
             })}
-            {!!episodeShots.length && (
+            {!!pagedShots.length && (
               <button
                 type="button"
                 className="shot-insert"
                 onClick={() =>
-                  insertShot(episodeShots[episodeShots.length - 1].id)
+                  insertShot(pagedShots[pagedShots.length - 1].id)
                 }
               >
                 + 插入分镜
               </button>
             )}
           </div>
+          {episodeShots.length > 0 && (
+            <div className="storyboard-rail-pagination">
+              <Pagination
+                simple
+                size="small"
+                current={shotPaging.page}
+                pageSize={shotPaging.pageSize}
+                total={shotPaging.total}
+                onChange={(nextPage) => {
+                  setShotPage(nextPage);
+                  railListRef.current?.scrollTo({ top: 0, left: 0 });
+                }}
+              />
+              <Select
+                size="small"
+                aria-label="每页分镜数"
+                value={shotPageSize}
+                options={[10, 20, 50].map((n) => ({ value: n, label: `${n} 镜/页` }))}
+                onChange={(nextSize) => {
+                  setShotPageSize(nextSize);
+                  setShotPage(1);
+                  railListRef.current?.scrollTo({ top: 0, left: 0 });
+                }}
+              />
+            </div>
+          )}
         </aside>
 
         <section className="storyboard-editor">

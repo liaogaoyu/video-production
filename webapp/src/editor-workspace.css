@@ -33,6 +33,9 @@
 .storyboard-page .episode-strip { flex-wrap: nowrap; gap: 4px; overflow-x: auto; padding-bottom: 4px; scrollbar-width: thin; }
 .storyboard-page .episode-strip > * { flex-shrink: 0; }
 .storyboard-page .episode-chip-main { padding: 6px 9px; }
+.episode-strip-bar { display: flex; flex-direction: column; gap: 6px; }
+.episode-strip-controls { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.episode-jump-select { width: 200px; max-width: 100%; }
 .storyboard-layout { grid-template-columns: minmax(252px, 24%) minmax(0, 1fr); gap: 14px; align-items: start; }
 .storyboard-rail, .storyboard-editor, .script-rail, .script-editor { min-width: 0; border: 1px solid var(--editor-line); border-radius: 12px; box-shadow: 0 3px 16px #263b5804; min-height: 0; }
 .storyboard-rail { padding: 12px; position: sticky; top: 8px; }
@@ -44,7 +47,8 @@
 .storyboard-rail-head > .ant-space > .ant-space-item:only-child { width: 100%; }
 .storyboard-rail-tools { margin: 0 4px 4px; padding-bottom: 6px; border-color: var(--editor-line); }
 .storyboard-rail-tools .ant-checkbox-wrapper, .storyboard-rail-tools .ant-btn { font-size: 12px; color: #7d8799; }
-.storyboard-rail-list { max-height: clamp(100px, calc(100dvh - 300px), 940px); scrollbar-width: thin; scrollbar-color: #d5dce8 transparent; padding: 3px 4px; gap: 0; }
+.storyboard-rail-list { max-height: clamp(100px, calc(100dvh - 340px), 900px); scrollbar-width: thin; scrollbar-color: #d5dce8 transparent; padding: 3px 4px; gap: 0; }
+.storyboard-rail-pagination { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin: 8px 4px 0; padding-top: 10px; border-top: 1px solid var(--editor-line); }
 .storyboard-shot-block { gap: 0; }
 .storyboard-shot-card { background: #fff; border-radius: 8px; padding: 10px 8px; gap: 8px; grid-template-columns: 16px minmax(0, 1fr); border-color: transparent; }
 .storyboard-shot-card:hover { background: #f8faff; border-color: #e5ebf7; }
@@ -180,6 +184,7 @@
   .content:has(> .storyboard-page) { padding-inline: 8px; }
   .storyboard-page .storyboard-heading h1 { font-size: 18px; margin: 0; }
   .storyboard-page .editor-page-summary { display: none; }
+  .episode-jump-select { width: 100%; }
   .storyboard-editor { --shot-editor-padding: 10px; }
   .storyboard-result { padding: 12px; flex-wrap: wrap; }
   .script-rail { grid-template-columns: 1fr; }

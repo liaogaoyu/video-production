@@ -1,6 +1,6 @@
 import { AssetImageExport } from "./asset-image-export";
 import {ProjectStyle} from './project-style';
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   App,
   Button,
@@ -11,6 +11,7 @@ import {
   Image,
   Input,
   Modal,
+  Pagination,
   Popconfirm,
   Select,
   Segmented,
@@ -19,6 +20,7 @@ import {
   Typography,
   Upload,
 } from "antd";
+import { paginateItems } from "./pagination.mjs";
 import {
   PlusOutlined,
   ImportOutlined,
@@ -60,6 +62,9 @@ export function AssetsPage() {
     [creationMode, setCreationMode] = useState<"generate" | "upload" | "voice">("generate"),
     [localFile, setLocalFile] = useState<File | null>(null),
     [saving, setSaving] = useState(false),
+    [page, setPage] = useState(1),
+    [pageSize, setPageSize] = useState(24),
+    gridTopRef = useRef<HTMLDivElement>(null),
     { message, modal } = App.useApp();
   const asset = assets.find((a) => a.id === editor);
   const isVoice = asset ? asset.type === "音色" : creationMode === "voice";
@@ -83,6 +88,15 @@ export function AssetsPage() {
         (status === "locked" && a.locked) ||
         (status === "unfixed" && (a.image || a.audio) && !a.locked)),
   );
+  const assetPaging = paginateItems(filtered, page, pageSize);
+  const pagedAssets = assetPaging.items;
+  const pagedIds = pagedAssets.map((a) => a.id);
+  const allPageSelected = pagedAssets.length > 0 && pagedIds.every((id) => selected.includes(id));
+  const somePageSelected = pagedIds.some((id) => selected.includes(id)) && !allPageSelected;
+  const allFilteredSelected = filtered.length > 0 && filtered.every((a) => selected.includes(a.id));
+  useEffect(() => {
+    if (page !== assetPaging.page) setPage(assetPaging.page);
+  }, [page, assetPaging.page]);
   const lock = async (a: Asset, value: boolean) => {
     if (value && !a.selectedVersionId) throw Error("请先上传或生成素材");
     await api(`assets/${a.id}/locked-version`, "PUT", {
@@ -115,6 +129,7 @@ export function AssetsPage() {
         }
       }
       await refreshProject();
+      if (!editor) setPage(1);
       setDrawerOpen(false);
       message.success(pendingReferences.length ? "资产及生图参考图已保存" : "资产已保存");
     } catch (e) {
@@ -143,7 +158,7 @@ export function AssetsPage() {
       </button>
       <section className="asset-workbench" aria-label="资产列表操作">
         <div className="asset-toolbar-row">
-          <Segmented aria-label="资产分类" value={type} onChange={(v) => setType(String(v))}
+          <Segmented aria-label="资产分类" value={type} onChange={(v) => { setType(String(v)); setPage(1); }}
             options={["all", "角色", "场景", "道具", "音色"].map((v) => ({value: v,
               label: `${v === "all" ? "全部" : v} ${v === "all" ? assets.length : assets.filter((a) => a.type === v).length}`,
             }))} />
@@ -157,24 +172,34 @@ export function AssetsPage() {
         </div>
         <div className="asset-toolbar-row asset-search-row">
           <Input.Search aria-label="搜索资产" placeholder="搜索资产名称或描述" allowClear value={query}
-            onChange={(e) => setQuery(e.target.value)} className="asset-search" />
-          <Select aria-label="资产状态" value={status} onChange={setStatus} style={{minWidth: 128}}
+            onChange={(e) => { setQuery(e.target.value); setPage(1); }} className="asset-search" />
+          <Select aria-label="资产状态" value={status} onChange={(v) => { setStatus(v); setPage(1); }} style={{minWidth: 128}}
             options={[
               {value: "all", label: "全部状态"}, {value: "missing", label: "待生成"},
               {value: "unfixed", label: "待固定"}, {value: "locked", label: "已固定"},
             ]} />
-          <Typography.Text type="secondary" className="asset-results-count">显示 {filtered.length} 个资产</Typography.Text>
+          <Typography.Text type="secondary" className="asset-results-count">
+            {filtered.length
+              ? `共 ${filtered.length} 个资产 · 第 ${assetPaging.page}/${assetPaging.totalPages} 页`
+              : "显示 0 个资产"}
+          </Typography.Text>
         </div>
         <div className={"asset-selection-row" + (selected.length ? " has-selection" : "")}>
           <Space wrap size={12}>
-            <Checkbox aria-label="选择当前筛选的全部资产" disabled={!filtered.length}
-              checked={filtered.length > 0 && filtered.every((a) => selected.includes(a.id))}
-              indeterminate={filtered.some((a) => selected.includes(a.id)) && !filtered.every((a) => selected.includes(a.id))}
+            <Checkbox aria-label="选择当前页全部资产" disabled={!pagedAssets.length}
+              checked={allPageSelected}
+              indeterminate={somePageSelected}
               onChange={(e) => setSelected((ids) => e.target.checked
-                ? [...new Set([...ids, ...filtered.map((a) => a.id)])]
-                : ids.filter((id) => !filtered.some((a) => a.id === id)))}>
-              全选当前结果
+                ? [...new Set([...ids, ...pagedIds])]
+                : ids.filter((id) => !pagedIds.includes(id)))}>
+              {assetPaging.totalPages > 1 ? "全选本页" : "全选当前结果"}
             </Checkbox>
+            {assetPaging.totalPages > 1 && (
+              <Button type="link" size="small" disabled={allFilteredSelected}
+                onClick={() => setSelected((ids) => [...new Set([...ids, ...filtered.map((a) => a.id)])])}>
+                全选筛选结果 ({filtered.length})
+              </Button>
+            )}
             <Button type="link" size="small" disabled={!filtered.some((a) => a.type !== "音色" && !a.image)}
               onClick={() => setSelected(filtered.filter((a) => a.type !== "音色" && !a.image).map((a) => a.id))}>选择待生成</Button>
             {selected.length > 0 && <>
@@ -208,8 +233,8 @@ export function AssetsPage() {
         <ProjectStyle />
         <ProjectReferences />
       </Drawer>
-      <div className="asset-grid asset-library-grid">
-        {filtered.map((a) => (
+      <div ref={gridTopRef} className="asset-grid asset-library-grid">
+        {pagedAssets.map((a) => (
           <Card
             key={a.id}
             className={
@@ -277,6 +302,28 @@ export function AssetsPage() {
           </Card>
         ))}
       </div>
+      {filtered.length > 0 && (
+        <div className="list-pagination">
+          <Pagination
+            current={assetPaging.page}
+            pageSize={assetPaging.pageSize}
+            total={assetPaging.total}
+            showSizeChanger
+            pageSizeOptions={[12, 24, 48, 96]}
+            showQuickJumper
+            showTotal={(total, range) => `第 ${range[0]}-${range[1]} 项，共 ${total} 项`}
+            onChange={(nextPage, nextSize) => {
+              if (nextSize && nextSize !== pageSize) {
+                setPageSize(nextSize);
+                setPage(1);
+              } else {
+                setPage(nextPage);
+              }
+              gridTopRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+            }}
+          />
+        </div>
+      )}
       {!filtered.length && (
         <Blank
           text={

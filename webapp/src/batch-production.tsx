@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import { Alert, App, Button, Card, Checkbox, Collapse, Input, Space, Tag, Typography } from "antd";
+import { Alert, App, Button, Card, Checkbox, Collapse, Input, Pagination, Space, Tag, Typography } from "antd";
 import { api, copy, id } from "./api";
 import { useWorkspace } from "./context";
 import { EpisodeFinalVideo } from "./episode-final-video";
 import { downloadExport } from "./project-export";
 import { Replication } from "./replication";
+import { paginateItems } from "./pagination.mjs";
+
+const BATCH_EPISODE_PAGE_SIZE = 20;
 
 const example = () => {
   const key = id();
@@ -40,6 +43,7 @@ export default function BatchProductionPage() {
   const [publicationEpisode, setPublicationEpisode] = useState("");
   const [finalEpisode, setFinalEpisode] = useState("");
   const [error, setError] = useState("");
+  const [episodePage, setEpisodePage] = useState(1);
   const queueRequest = useRef({ signature: "", key: "" });
   const admin = !user || user.role === "admin";
 
@@ -117,6 +121,11 @@ export default function BatchProductionPage() {
     return { episode, shots, complete, waiting, missing };
   }).reverse();
   const ids = rows.filter(row => selected.includes(row.episode.id)).flatMap(row => row.missing.map(shot => shot.id));
+  const batchPaging = paginateItems(rows, episodePage, BATCH_EPISODE_PAGE_SIZE);
+  const pagedRows = batchPaging.items;
+  useEffect(() => {
+    if (episodePage !== batchPaging.page) setEpisodePage(batchPaging.page);
+  }, [episodePage, batchPaging.page]);
 
   async function enqueue() {
     await run("queue", async () => {
@@ -163,7 +172,7 @@ export default function BatchProductionPage() {
         {quota !== undefined && <Tag>今日剩余 {quota} 次</Tag>}
         <Button href="https://channels.weixin.qq.com/" target="_blank" rel="noopener noreferrer">打开视频号助手</Button>
       </Space>
-      {rows.map(({ episode, shots, complete, waiting }) => <Card key={episode.id} size="small" style={{ marginBottom: 10 }}>
+      {pagedRows.map(({ episode, shots, complete, waiting }) => <Card key={episode.id} size="small" style={{ marginBottom: 10 }}>
         <Space wrap>
           <Checkbox checked={selected.includes(episode.id)} onChange={event => setSelected(current =>
             event.target.checked ? [...current, episode.id] : current.filter(key => key !== episode.id))} disabled={!shots.length}>
@@ -183,6 +192,18 @@ export default function BatchProductionPage() {
         {publicationEpisode === episode.id && <PublicationDetails projectId={projectId} episodeId={episode.id} />}
         {finalEpisode === episode.id && <EpisodeFinalVideo projectId={projectId} episodeId={episode.id} />}
       </Card>)}
+      {rows.length > BATCH_EPISODE_PAGE_SIZE && (
+        <div className="list-pagination" style={{ marginTop: 12 }}>
+          <Pagination
+            size="small"
+            current={batchPaging.page}
+            pageSize={BATCH_EPISODE_PAGE_SIZE}
+            total={batchPaging.total}
+            showTotal={(total, range) => `第 ${range[0]}-${range[1]} 集，共 ${total} 集`}
+            onChange={setEpisodePage}
+          />
+        </div>
+      )}
       {rows.length === 0 && <Typography.Text type="secondary">导入分镜后，分集会出现在这里。</Typography.Text>}
     </Card>
     </> }]} />

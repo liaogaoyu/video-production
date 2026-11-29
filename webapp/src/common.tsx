@@ -54,6 +54,7 @@ export function Thumb({
       <Image
         preview={large}
         src={url}
+        loading={large ? undefined : "lazy"}
         alt="资产图片"
         className={large ? "preview-image" : "thumb-image"}
       />

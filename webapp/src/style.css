@@ -689,6 +689,7 @@ select {
 .asset-library-grid .asset-cover { height: auto; aspect-ratio: 4 / 3; }
 .asset-library-grid .asset-cover img { height: 100%; object-fit: contain; }
 .asset-library-grid .card-title strong { font-size: 17px; }
+.list-pagination { display: flex; justify-content: flex-end; align-items: center; margin-top: 22px; padding: 14px 18px; background: #fff; border: 1px solid #e9edf3; border-radius: 12px; }
 @media (max-width: 900px) {
   .asset-settings-summary { display: none; }
   .asset-settings-link { margin-left: auto; }
@@ -700,6 +701,7 @@ select {
   .asset-toolbar-row { padding-inline: 12px; }
   .asset-selection-row { padding-inline: 12px; }
   .asset-search { width: 100%; }
+  .list-pagination { justify-content: center; padding: 12px; }
 }
 .asset-card-actions .ant-btn { padding-inline: 12px; font-size: 14px; height: 32px; }
 .shot-visual { width: 145px; flex-shrink: 0; display: flex; flex-direction: column; gap: 10px; }
