@@ -12,7 +12,9 @@ class DoubaoConnection {
     if(this.socket?.readyState===WebSocket.OPEN) return;
     if(this.connecting) return this.connecting;
     this.connecting=(async()=>{
-      const response=await fetch(this.endpoint+'/json/list',{signal:AbortSignal.timeout(5000),redirect:'error'});
+      const response=await fetch(this.endpoint+'/json/list',{signal:AbortSignal.timeout(5000),redirect:'error'}).catch(cause=>{
+        throw Object.assign(Error('无法连接豆包本机调试端口。请完全退出豆包，包括系统托盘，再用执行器的“打开豆包客户端”启动'),{cause,retryable:true});
+      });
       if(!response.ok) throw Object.assign(Error('无法读取豆包调试页面'),{retryable:true});
       const pages=await response.json();
       const page=pages.find(p=>p.type==='page'&&/^(doubao|chrome):\/\/doubao-chat\/chat(?:[/?#]|$)/.test(p.url));

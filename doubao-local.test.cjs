@@ -1176,3 +1176,12 @@ test('Windows discovered accounts populate the pool and reuse mapped quota acros
   const row=services.db.prepare('SELECT quota_keys_json FROM doubao_local_account_pools WHERE worker_id=?').get('windows');
   assert.deepEqual(JSON.parse(row.quota_keys_json),found.map(a=>a.quotaKey).sort());
 });
+
+test('desktop account trigger supports Windows shortcuts and a unique nested avatar',()=>{
+  const btn={role:'AXPopUpButton',title:'用户甲',parent:null};
+  for(const hint of [{help:'⇧⌘,'},{help:'Ctrl + Shift + ,'},{shortcut:'Control+Shift+Comma'}])
+    assert.equal(driver.accountOf([{...btn,...hint}]),'用户甲');
+  const tree=[btn,{role:'AXGroup',parent:0},{role:'AXImage',description:'头像',parent:1}];
+  assert.equal(driver.accountOf(tree),'用户甲');
+  assert.equal(driver.accountOf([...tree,{...btn,title:'乙'},{role:'AXImage',description:'头像',parent:3}]),undefined);
+});

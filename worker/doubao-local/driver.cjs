@@ -38,7 +38,25 @@ const snapshot = () => ax({action:'snapshot'});
 const label = node => node.title || node.description || node.value;
 const hasVideoDownload = nodes => nodes.some(node=>node.role==='AXButton'&&label(node)==='下载视频');
 const busy = nodes => nodes.some(node => /正在生成(?:视频|图片)|\d+\s*%.*生成/.test(label(node)));
-const accountOf = nodes => nodes.find(node => node.role === 'AXPopUpButton' && node.help === '⇧⌘,')?.title;
+function accountOf(nodes) {
+  const triggers = nodes.filter(n => n.role === 'AXPopUpButton' && n.title);
+  const shortcut = /^(?:⇧⌘,|(?:ctrl|control)\+shift\+(?:,|comma)|shift\+(?:ctrl|control)\+(?:,|comma))$/i;
+  const marked = triggers.filter(n => [n.help,n.shortcut].some(value =>
+    shortcut.test(String(value || '').replace(/\s/g,''))));
+  if (marked.length === 1) return marked[0].title;
+  // Some desktop builds expose only the avatar image under the profile menu button.
+  const avatars = new Set();
+  nodes.forEach(n => {
+    if(n.role !== 'AXImage' || !/^(avatar|用户头像|头像)$/i.test(label(n))) return;
+    let parent = n.parent;
+    while(Number.isInteger(parent) && nodes[parent]) {
+      const ancestor = nodes[parent];
+      if(ancestor.role === 'AXPopUpButton') { if(ancestor.title) avatars.add(ancestor.title); break; }
+      parent = ancestor.parent;
+    }
+  });
+  if(avatars.size === 1) return [...avatars][0];
+}
 const normalized = text => String(text||'').replace(/\s+/g,' ').trim();
 const promptInput = (nodes,prompt) => nodes.find(n=>n.role==='AXTextArea'&&normalized(n.value)===normalized(prompt));
 async function waitFor(check, timeout = 15000, message = '豆包界面未进入预期状态，已停止自动操作') {
@@ -54,14 +72,18 @@ async function waitFor(check, timeout = 15000, message = '豆包界面未进入�
 async function click(role, text) {
   await ax({action:'click',role,label:text});
 }
-async function collectAccounts() {
+async function collectAccounts(diagnose=false) {
   let nodes=await snapshot();
   const current=accountOf(nodes);
   const menu=tree=>tree.some(n=>n.role==='AXMenu');
   const rows=tree=>tree.filter(n=>n.role==='AXMenuItem' && label(n).startsWith('avatar '))
     .map(n=>label(n).slice(7).trim()).filter(Boolean);
   const more=tree=>tree.some(n=>n.role==='AXMenuItem' && label(n)==='更多账号');
-  if(!background || !current || busy(nodes) || menu(nodes)) return null;
+  if(!background || !current || busy(nodes) || menu(nodes)) {
+    if(diagnose) throw Error(!current ? '已连接豆包页面，未识别到已登录的账号按钮' :
+      busy(nodes) ? '豆包正在生成，空闲后自动扫描' : '请关闭豆包已展开的菜单，执行器会自动重试');
+    return null;
+  }
   await click('AXPopUpButton',current);
   try {
     nodes=await waitFor(tree=>accountOf(tree)===current && menu(tree),4000,'账号菜单未打开');

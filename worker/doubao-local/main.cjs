@@ -319,7 +319,7 @@ async function main() {
     if((!state.taskId || ['uploaded','failed','cancelled'].includes(state.stage)) && Date.now()>=nextAccountReport) {
       nextAccountReport=Date.now()+30000;
       try {
-        const labels=await driver.collectAccounts();
+        const labels=await driver.collectAccounts(config.autoDiscoverAccounts);
         if(labels) {
           await api('account-report',{workerId:state.workerId,labels},false,5000);
           if(config.autoDiscoverAccounts && labels.length) {
@@ -339,7 +339,7 @@ async function main() {
           lastAccountReportError='';
         }
       } catch(error) {
-        if(error.message!==lastAccountReportError) console.error('账号名单暂未上报：',error.message);
+        if(error.message!==lastAccountReportError) console.error('账号名单暂未上报：',error.message,error.cause?.code || '');
         lastAccountReportError=error.message;
       }
     }

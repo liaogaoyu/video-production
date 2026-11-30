@@ -38,6 +38,7 @@ class BackgroundAdapter {
       result.push({parent,role,title,description:title?'':name,help:description,identifier:'',
         value:role==='AXStaticText'?name:String(source.value?.value??''),backendNodeId:source.backendDOMNodeId,
         selected:source.properties?.find(p=>p.name==='selected')?.value.value===true,
+        shortcut:source.properties?.find(p=>p.name==='keyshortcuts')?.value.value,
         popupType:source.properties?.find(p=>p.name==='hasPopup')?.value.value,
         expanded:source.properties?.find(p=>p.name==='expanded')?.value.value===true});
       for(const child of source.childIds||[]) walk(child,index);
