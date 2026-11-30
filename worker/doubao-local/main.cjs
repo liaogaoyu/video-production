@@ -27,7 +27,7 @@ async function main() {
   if (!configPath) throw Error('用法 node worker/doubao-local/main.cjs /绝对路径/config.json [--submit]');
   const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
   if(!config.deviceId || !config.deviceToken) throw Error('请先配置本机专用连接凭据');
-  if(fs.statSync(configPath).mode & 0o077) throw Error('连接配置权限应为600，请限制其他用户读取');
+  if(process.platform!=='win32' && (fs.statSync(configPath).mode & 0o077)) throw Error('连接配置权限应为600，请限制其他用户读取');
   driver.useBackground(config.cdpEndpoint||'http://127.0.0.1:9227');
   const base = new URL(config.serverUrl);
   if (base.protocol !== 'https:' && !['localhost','127.0.0.1'].includes(base.hostname))
@@ -322,6 +322,14 @@ async function main() {
         const labels=await driver.collectAccounts();
         if(labels) {
           await api('account-report',{workerId:state.workerId,labels},false,5000);
+          if(config.autoDiscoverAccounts && labels.length) {
+            const { accountsFor } = require('./windows/accounts.cjs');
+            const accounts = accountsFor(labels, config.accountMappings || []);
+            config.accounts = accounts;
+            fs.writeFileSync(configPath+'.new',JSON.stringify(config),{mode:0o600});
+            fs.renameSync(configPath+'.new',configPath);
+            console.log('已识别账号 '+accounts.map(a=>a.label).join('、'));
+          }
           nextAccountReport=Date.now()+(config.accounts.length?300000:45000);
           if(!config.accounts.length && state.idleReason!=='waiting_account_mapping') {
             state.idleReason='waiting_account_mapping';

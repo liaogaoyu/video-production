@@ -1161,3 +1161,18 @@ test('packableHeadroomSeconds and overview respect 4s minimum video duration and
   assert.equal(acc14.remainingBeforeLimit,4);
   assert.equal(details.maxRemainingSeconds,34);
 });
+
+test('Windows discovered accounts populate the pool and reuse mapped quota across a trial rename', t => {
+  const {accountsFor} = require('./worker/doubao-local/windows/accounts.cjs');
+  const {queue,services,shot} = setup(t);
+  const labels = ['用户123456 免费体验','个人乙','个人乙'];
+  const found = accountsFor(labels,[{label:'用户123456 体验套餐',quotaKey:'existing'}]);
+  assert.equal(found.length,2);
+  assert.equal(found[0].quotaKey,'existing');
+  assert.equal(accountsFor(['个人乙'],[])[0].quotaKey,found[1].quotaKey);
+  queue.reportAccounts('windows',labels);
+  queue.enqueue(shot.id,'windows-test');
+  assert.equal(queue.claim('windows',found).task.account_label,labels[0]);
+  const row=services.db.prepare('SELECT quota_keys_json FROM doubao_local_account_pools WHERE worker_id=?').get('windows');
+  assert.deepEqual(JSON.parse(row.quota_keys_json),found.map(a=>a.quotaKey).sort());
+});
