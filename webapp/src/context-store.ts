@@ -1,7 +1,7 @@
-import type { Project, User } from "./types";
+import type { Project, ProjectSummary, User } from "./types";
 
 export interface Workspace {
-  projects: Project[];
+  projects: ProjectSummary[];
   project?: Project;
   reload: () => Promise<void>;
   refreshProject: () => Promise<void>;

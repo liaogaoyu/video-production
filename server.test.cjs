@@ -229,6 +229,8 @@ test("two browsers share projects and a stale revision returns 409", async () =>
   const created = json(await ctx.app.inject({ method: "POST", url: "/api/v1/projects", payload: { name: "雾都来信", ratio: "16:9" } }));
   const listed = json(await ctx.app.inject({ method: "GET", url: "/api/v1/projects" }));
   assert.equal(listed.projects[0].id, created.project.id);
+  const summary = json(await ctx.app.inject({method:"GET",url:"/api/v1/projects?view=summary"})).projects[0];
+  assert.deepEqual(summary, {id:created.project.id,name:"雾都来信",description:"",style:"",ratio:"16:9",revision:1,assetCount:0,shotCount:0});
   const saved = json(await ctx.app.inject({
     method: "PATCH",
     url: `/api/v1/projects/${created.project.id}`,

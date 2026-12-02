@@ -104,3 +104,5 @@ export interface User {
   email?: string;
   role?: "admin" | "user";
 }
+
+export type ProjectSummary = Pick<Project, "id" | "name" | "description" | "style" | "ratio" | "revision"> & { assetCount: number; shotCount: number };

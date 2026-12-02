@@ -78,6 +78,18 @@ function createContentRepository(db, { media, record }) {
     return { project, episodes: db.prepare("SELECT * FROM episodes WHERE project_id=? ORDER BY number,id").all(projectId), assets, versions, references, projectReferences, shots, shotRefs, jobs, mediaRows };
   }
 
+  function projectSummaries() {
+    const user = require('../tenant.cjs').current();
+    const scoped = user && user.role !== 'admin';
+    return db.prepare(`
+      SELECT p.id,p.name,p.description,p.style,p.ratio,p.revision,
+        (SELECT count(*) FROM assets a WHERE a.project_id=p.id AND a.deleted_at IS NULL) AS assetCount,
+        (SELECT count(*) FROM shots s WHERE s.project_id=p.id AND s.deleted_at IS NULL) AS shotCount
+      FROM projects p WHERE p.deleted_at IS NULL ${scoped ? 'AND p.owner_user_id=?' : ''}
+      ORDER BY p.created_at DESC,p.id
+    `).all(...(scoped ? [user.id] : []));
+  }
+
   function listProjects() {
     return db.prepare(`
       SELECT p.*,
@@ -484,7 +496,7 @@ function createContentRepository(db, { media, record }) {
   }
 
   const content={
-    graph, listProjects, createProject, updateProject, deleteProject, createAsset, updateAsset, deleteAsset,
+    graph, projectSummaries, listProjects, createProject, updateProject, deleteProject, createAsset, updateAsset, deleteAsset,
     readReferenceMedia, addProjectReference, deleteProjectReference, saveMedia, addVersion, addReference, deleteReference, setLockedVersion, createShot, updateShot, deleteShot, deleteShots,
     deleteAllShots, importAssets, importShots, mustProject, mustAsset, liveAssets,
   };

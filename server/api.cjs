@@ -138,8 +138,8 @@ async function createHttpApp(services) {
   app.get("/api/v1/global-previews/:id", async request => global.getPreview(request.params.id));
   app.post("/api/v1/global-previews/:id/approve", async (request,reply) => {reply.code(202);return global.approve(request.params.id,request.body||{});});
 
-  app.get("/api/v1/projects", async () => ({
-    projects: await Promise.all(repos.content.listProjects().map((row) => shownProject(repos.content.graph(row.id)))),
+  app.get("/api/v1/projects", async (request) => ({
+    projects: request.query.view === "summary" ? repos.content.projectSummaries() : await Promise.all(repos.content.listProjects().map((row) => shownProject(repos.content.graph(row.id)))),
   }));
   app.post("/api/v1/projects", async (request, reply) => {
     const graph = repos.content.createProject(request.body || {});

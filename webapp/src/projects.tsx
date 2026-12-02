@@ -23,18 +23,18 @@ import {
 import { api, upload } from "./api";
 import { useWorkspace } from "./context";
 import { Action, Blank } from "./common";
-import type { Project } from "./types";
+import type { ProjectSummary } from "./types";
 export function ProjectsPage() {
   const { projects, reload, go } = useWorkspace(),
-    [editing, setEditing] = useState<Project | null | undefined>(),
+    [editing, setEditing] = useState<ProjectSummary | null | undefined>(),
     [busy, setBusy] = useState(false),
     [form] = Form.useForm(),
     { message } = App.useApp();
-  const edit = (p?: Project) => {
+  const edit = (p?: ProjectSummary) => {
     setEditing(p || null);
     form.setFieldsValue(
       p
-        ? { ...p, ratio: p.data.settings.ratio }
+        ? { ...p, ratio: p.ratio }
         : { name: "", description: "", style: "", ratio: "16:9" },
     );
   };
@@ -104,9 +104,9 @@ export function ProjectsPage() {
               {p.description || "暂无项目简介"}
             </p>
             <div className="project-stats">
-              <span>{p.data.assets.length} 资产</span>
-              <span>{p.data.shots.length} 分镜</span>
-              <Tag>{p.data.settings.ratio}</Tag>
+              <span>{p.assetCount} 资产</span>
+              <span>{p.shotCount} 分镜</span>
+              <Tag>{p.ratio}</Tag>
             </div>
             <Button
               type="primary"

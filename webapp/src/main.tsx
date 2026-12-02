@@ -36,7 +36,7 @@ import {
 } from "@ant-design/icons";
 import { api } from "./api";
 import { WorkspaceContext, notifyWorkspace, publishWorkspace } from "./context";
-import type { Job, Project, User } from "./types";
+import type { Job, Project, ProjectSummary, User } from "./types";
 const ProjectsPage = lazy(() =>
   import("./projects").then((m) => ({ default: m.ProjectsPage })),
 );
@@ -94,7 +94,8 @@ function Workspace({
   onLogout: () => void;
 }) {
   const [where, setWhere] = useState(route),
-    [projects, setProjects] = useState<Project[]>([]),
+    [projects, setProjects] = useState<ProjectSummary[]>([]),
+    [detail, setDetail] = useState<Project>(),
     [loading, setLoading] = useState(true),
     [collapsed, setCollapsed] = useState(false),
     [failed, setFailed] = useState(""),
@@ -111,17 +112,26 @@ function Workspace({
     [where.project],
   );
   const reload = useCallback(async () => {
-    const r = await api<{ projects: Project[] }>("projects");
+    const r = await api<{ projects: ProjectSummary[] }>("projects?view=summary");
     setProjects(r.projects);
   }, []);
-  const project = projects.find((p) => p.id === where.project);
+  const selected = projects.find(p => p.id === where.project);
+  const detailId = ["projects","wallet","settings","admin"].includes(where.page) ? "" : where.project;
+  const project = detail?.id === detailId ? detail : undefined;
+  const detailRequest = useRef(0);
   const refreshProject = useCallback(async () => {
-    if (!where.project) return;
-    const r = await api<{ project: Project }>("projects/" + where.project);
-    setProjects((list) =>
-      list.map((p) => (p.id === r.project.id ? r.project : p)),
-    );
-  }, [where.project]);
+    if (!detailId) return;
+    const sequence = ++detailRequest.current;
+    const r = await api<{ project: Project }>("projects/" + detailId);
+    if (sequence === detailRequest.current) setDetail(r.project);
+  }, [detailId]);
+  useEffect(() => {
+    let active = true;
+    setDetail(undefined);
+    setFailed("");
+    refreshProject().catch(e => { if (active) setFailed(e.message); });
+    return () => { active = false; detailRequest.current++; };
+  }, [refreshProject]);
   useEffect(() => {
     const onHash = () => setWhere(route());
     window.addEventListener("hashchange", onHash);
@@ -152,13 +162,7 @@ function Workspace({
           "projects/" + project.id + "/jobs",
         );
         if (!alive) return;
-        setProjects((list) =>
-          list.map((p) =>
-            p.id === project.id
-              ? { ...p, data: { ...p.data, jobs: r.jobs } }
-              : p,
-          ),
-        );
+        setDetail(p => p?.id === project.id ? { ...p, data: { ...p.data, jobs: r.jobs } } : p);
         if (
           r.jobs.some(
             (j) =>
@@ -223,7 +227,7 @@ function Workspace({
                 collapsed ? <FolderOutlined /> : label
               }
               optionFilterProp="label"
-              value={project?.id}
+              value={selected?.id}
               options={projects.map((p) => ({ value: p.id, label: p.name }))}
               onChange={(id) => go(where.page, id)}
             />
@@ -231,7 +235,7 @@ function Workspace({
           <Menu
             mode="inline"
             selectedKeys={[where.page]}
-            onClick={(e) => go(e.key, project?.id || projects[0]?.id || "")}
+            onClick={(e) => go(e.key, selected?.id || projects[0]?.id || "")}
             items={[
               { key: "projects", icon: <FolderOutlined />, label: "我的项目" },
               { key: "batch", icon: <VideoCameraOutlined />, label: "视频号生产台" },
@@ -270,7 +274,7 @@ function Workspace({
           <Layout.Header className="topbar">
             <Space>
               <Typography.Text type="secondary">
-                {project?.name || "工作台"}
+                {project?.name || selected?.name || "工作台"}
               </Typography.Text>
               <span className="slash">/</span>
               <Typography.Text>{pages[where.page]}</Typography.Text>
@@ -327,7 +331,7 @@ function Workspace({
                       <Button
                         onClick={() => {
                           setFailed("");
-                          reload().catch((e) => setFailed(e.message));
+                          Promise.all([reload(),refreshProject()]).catch((e) => setFailed(e.message));
                         }}
                       >
                         重试
@@ -342,6 +346,8 @@ function Workspace({
                   user?.role==='admin'?<CommercialAdminPage/>:<Alert type="error" title="仅限管理员"/>
                 ) : where.page === "settings" ? (
                   !user||user.role==='admin'?<SettingsPage />:<WalletPage/>
+                ) : detailId && !project && projects.some(p => p.id === detailId) ? (
+                  <Spin />
                 ) : !project ? (
                   <Alert
                     type="info"
