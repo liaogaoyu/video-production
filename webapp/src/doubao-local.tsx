@@ -19,7 +19,7 @@ type QuotaDetails = {
   usedSecondsTotal:number; queuedSecondsTotal:number; openAccounts:number;
   maxRemainingSeconds:number; accounts:AccountUsage[];
 };
-type LocalQueue = {
+export type LocalQueue = {
   active:LocalTask[]; waiting:LocalTask[]; recent:LocalTask[];
   worker:{online:boolean; seen_at:string|null};
   quota?:{available:number; total:number}|null;
@@ -49,6 +49,32 @@ function status(task:LocalTask) {
   if(task.completed==null || !task.total) return phase;
   return task.phase==='generating' ? `${phase} ${task.completed}%` : `${phase} ${task.completed}/${task.total} 张`;
 }
+export function storyboardTasks(queue?:LocalQueue) {
+  const byShot = new Map<string,LocalTask>();
+  if(queue) for(const task of [...queue.active,...queue.waiting,...queue.recent]) {
+    if(!byShot.has(task.shot_id)) byShot.set(task.shot_id,task);
+  }
+  return byShot;
+}
+
+export function storyboardTaskStatus(task?:LocalTask, latestJobTime?:string) {
+  if(!task) return;
+  if(terminal.includes(task.state) && latestJobTime &&
+      Date.parse(latestJobTime)>Date.parse(task.updated_at || '')) return;
+  const text:Record<string,string> = {
+    queued:'豆包排队中', claimed:'豆包准备中', prepared:'豆包待提交', submitting:'豆包提交中',
+    running:'豆包生成中', awaiting_video:'豆包回传中', blocked:'豆包已暂停',
+    cancelling:'豆包终止中', cancelled:'豆包已终止', failed:'豆包失败', succeeded:'豆包已完成',
+  };
+  const phase = terminal.includes(task.state) || task.state==='cancelling' ? undefined : task.phase;
+  if(phase==='needs_attention' || task.state==='blocked') return {label:'豆包已暂停',color:'red'};
+  if(phase==='retrying') return {label:'豆包待重试',color:'gold'};
+  if(phase==='generating' && task.completed!=null) return {label:`豆包生成 ${task.completed}%`,color:'blue'};
+  if(phase==='downloading' || phase==='uploading') return {label:'豆包回传中',color:'blue'};
+  return {label:text[task.state] || '豆包处理中',color:task.state==='succeeded'?'green':
+    task.state==='failed'?'red':task.state==='cancelled'?'default':'blue'};
+}
+
 function QueueList({title,tasks,waiting=false,onResume,resuming}:{title:string;tasks:LocalTask[];waiting?:boolean;onResume?:(task:LocalTask)=>void;resuming?:string}) {
   return <section>
     <Typography.Title level={5}>{title}（{tasks.length}）</Typography.Title>
@@ -77,11 +103,11 @@ function QueueList({title,tasks,waiting=false,onResume,resuming}:{title:string;t
       </List.Item>}/>
   </section>;
 }
-export function DoubaoLocal({shotId, checkedIds, projectId, saved, onComplete}:{shotId:string; checkedIds:string[]; projectId:string; saved:boolean; onComplete:()=>Promise<void>}) {
+export function DoubaoLocal({shotId, checkedIds, projectId, saved, queue, setQueue, onComplete}:{queue?:LocalQueue; setQueue:React.Dispatch<React.SetStateAction<LocalQueue|undefined>>; shotId:string; checkedIds:string[]; projectId:string; saved:boolean; onComplete:()=>Promise<void>}) {
   const {user} = useWorkspace();
   const {message} = App.useApp();
   const [task,setTask] = useState<LocalTask>();
-  const [queue,setQueue] = useState<LocalQueue>();
+  const revision = useRef(0);
   const [queueOpen,setQueueOpen] = useState(false);
   const [queueError,setQueueError] = useState(false);
   const [busy,setBusy] = useState(false);
@@ -99,8 +125,9 @@ export function DoubaoLocal({shotId, checkedIds, projectId, saved, onComplete}:{
     let stopped=false;
     const poll=async()=>{
       try {
+        const version=++revision.current;
         const overview=await api<LocalQueue>('doubao-local/queue');
-        if (stopped) return;
+        if (stopped || version!==revision.current) return;
         setQueue(overview);
         setQueueError(false);
         const current=[...overview.active,...overview.waiting,...overview.recent].find(t=>t.shot_id===shotId);
@@ -119,6 +146,16 @@ export function DoubaoLocal({shotId, checkedIds, projectId, saved, onComplete}:{
   const active=task && !terminal.includes(task.state);
   const quota=queue?.quota;
   const quotaDetails=queue?.quota_details;
+  function markQueued(ids:string[], taskIds:string[]) {
+    revision.current++;
+    setQueue(previous=>{
+      const base=previous || {active:[],waiting:[],recent:[],worker:{online:false,seen_at:null}};
+      const known=new Set([...base.active,...base.waiting].map(t=>t.id));
+      const added=ids.flatMap((shot_id,i)=>known.has(taskIds[i]) ? [] :
+        [{id:taskIds[i],shot_id,state:'queued',note:''}]);
+      return {...base,waiting:[...base.waiting,...added]};
+    });
+  }
   const resume=async (paused:LocalTask)=>{
     setResuming(paused.id);
     try {
@@ -156,11 +193,13 @@ export function DoubaoLocal({shotId, checkedIds, projectId, saved, onComplete}:{
           const result=await api<{taskIds:string[]}>('doubao-local/batches','POST',{
             projectId,shotIds:checkedIds,requestKey:batchKey.current.key,mode:'selected-shots',
           });
+          markQueued(checkedIds,result.taskIds);
           batchKey.current={selection:'',key:''};
           message.success(`已选 ${result.taskIds.length} 镜已在本地豆包队列中`);
           return;
         }
         const created=await api<LocalTask>('doubao-local/tasks','POST',{shotId,requestKey:requestKey.current});
+        markQueued([shotId],[created.id]);
         setTask(created);requestKey.current=id();
         message.success('已加入本地豆包队列');
       } catch(error) {message.error((error as Error).message);}

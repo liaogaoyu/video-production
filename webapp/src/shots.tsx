@@ -1,4 +1,4 @@
-import {DoubaoLocal} from "./doubao-local";
+import {DoubaoLocal, storyboardTasks, storyboardTaskStatus, type LocalQueue} from "./doubao-local";
 import {ShotVideoUpload} from "./shot-video-upload";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { EpisodeFinalVideo } from "./episode-final-video";
@@ -90,6 +90,8 @@ export function ShotsPage() {
   const { message, modal } = App.useApp();
   const [episodeId, setEpisodeId] = useState("");
   const [selectedId, setSelectedId] = useState<string>("");
+  const [doubaoQueue,setDoubaoQueue] = useState<LocalQueue>();
+  const localTasks = useMemo(()=>storyboardTasks(doubaoQueue),[doubaoQueue]);
   const [checked, setChecked] = useState<string[]>([]);
   const [draft, setDraft] = useState({ title: "", duration: 15, prompt: "" });
   const [saving, setSaving] = useState(false);
@@ -205,6 +207,9 @@ export function ShotsPage() {
     ? jobs.filter((job) => job.sourceId === selected.id && job.video).reverse()
     : [];
   const statusOf = (shot: Shot) => {
+    const job = latest(shot);
+    const local = storyboardTaskStatus(localTasks.get(shot.id),job?.completedAt || job?.failedAt || job?.createdAt);
+    if(local) return local;
     const erase = eraseOf(shot);
     if (erase && activeStatuses(erase.status)) {
       const state = eraseStatus(erase);
@@ -217,7 +222,6 @@ export function ShotsPage() {
         draft.duration !== shot.duration)
     )
       return { label: "正在编辑", color: "gold" as const };
-    const job = latest(shot);
     if (erase && job?.id === erase.id && erase.status === "done")
       return { label: "已擦除", color: "green" as const };
     if (
@@ -747,7 +751,7 @@ export function ShotsPage() {
                   <Button size="small" onClick={saveShot} loading={saving} disabled={!dirty}>
                     保存修改
                   </Button>
-                  <DoubaoLocal key={selected.id} shotId={selected.id} checkedIds={checkedInEpisode} projectId={project!.id} saved={!dirty && !saving} onComplete={refreshProject} />
+                  <DoubaoLocal key={selected.id} shotId={selected.id} queue={doubaoQueue} setQueue={setDoubaoQueue} checkedIds={checkedInEpisode} projectId={project!.id} saved={!dirty && !saving} onComplete={refreshProject} />
                 </Space>
               </div>
 
