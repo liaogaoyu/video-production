@@ -646,6 +646,7 @@ function registerDoubaoLocal(app, services) {
   app.post(prefix + '/batches', async request => {
     if (request.doubaoDevice) throw new ApiError(403, 'admin_required', '仅管理员可提交批量生成');
     const {projectId, shotIds, requestKey} = request.body || {};
+    const selectedShots = request.body?.mode === 'selected-shots';
     if (typeof projectId !== "string" || !projectId || !Array.isArray(shotIds) || !shotIds.length || shotIds.length > 200 ||
         shotIds.some(id => typeof id !== 'string' || !id) ||
         typeof requestKey !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(requestKey)) {
@@ -661,12 +662,12 @@ function registerDoubaoLocal(app, services) {
       const skipped = [];
       for (const [index, id] of [...new Set(shotIds)].entries()) {
         if (!shot.get(id, projectId)) throw new ApiError(404, 'shot_not_found', '分镜已删除或不属于当前项目');
-        if (complete.get(projectId, id)) {
+        if (!selectedShots && complete.get(projectId, id)) {
           skipped.push(id);
           continue;
         }
         const running = active.get(id);
-        tasks.push(running || queue.enqueue(id, `batch-${requestKey}-${index}`, { postProductionSubtitles: true }));
+        tasks.push(running || queue.enqueue(id, `batch-${requestKey}-${index}`, { postProductionSubtitles: !selectedShots }));
       }
       return { taskIds: tasks.map(task => task.id), skipped };
     });

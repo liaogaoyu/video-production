@@ -1094,6 +1094,17 @@ test('batch submission rolls back a partially valid request and reuses queued ta
     }
     assert.deepEqual((await submit([shot.id, second.id], 'retry')).json(), valid.json());
     assert.equal(queue.list().length, 2);
+    const task=queue.claim('mac',accounts).task;
+    runToVideo(queue,task.id);
+    await queue.upload(task.id,'mac',fixture());
+    const response=await app.inject({method:'POST',url:'/api/v1/doubao-local/batches',payload:{
+      projectId,shotIds:[shot.id,second.id],requestKey:'checked',mode:'selected-shots'
+    }});
+    assert.equal(response.statusCode,200,response.body);
+    assert.equal(response.json().taskIds.length,2);
+    assert.equal(queue.list().length,3);
+    const rerun=queue.list().find(row=>row.shot_id===task.shot_id && row.id!==task.id);
+    assert.equal(rerun.prompt,rerun.prompt_original);
   } finally {
     await app.close();
   }

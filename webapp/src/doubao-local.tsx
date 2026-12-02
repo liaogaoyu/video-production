@@ -77,7 +77,7 @@ function QueueList({title,tasks,waiting=false,onResume,resuming}:{title:string;t
       </List.Item>}/>
   </section>;
 }
-export function DoubaoLocal({shotId, saved, onComplete}:{shotId:string; saved:boolean; onComplete:()=>Promise<void>}) {
+export function DoubaoLocal({shotId, checkedIds, projectId, saved, onComplete}:{shotId:string; checkedIds:string[]; projectId:string; saved:boolean; onComplete:()=>Promise<void>}) {
   const {user} = useWorkspace();
   const {message} = App.useApp();
   const [task,setTask] = useState<LocalTask>();
@@ -90,6 +90,8 @@ export function DoubaoLocal({shotId, saved, onComplete}:{shotId:string; saved:bo
   const [seedSeconds,setSeedSeconds] = useState<number>(27);
   const [seeding,setSeeding] = useState(false);
   const requestKey = useRef(id());
+  const batchKey = useRef({selection:'',key:''});
+  const multiple = checkedIds.length > 0;
   const completed = useRef('');
   const admin = !user || user.role === 'admin';
   useEffect(()=>{
@@ -144,15 +146,26 @@ export function DoubaoLocal({shotId, saved, onComplete}:{shotId:string; saved:bo
     finally {setSeeding(false);}
   };
   return <Space wrap>
-    <Button size="small" disabled={!saved || !!active} loading={busy} onClick={async()=>{
+    <Button size="small" disabled={multiple ? checkedIds.includes(shotId) && !saved : !saved || !!active} loading={busy} onClick={async()=>{
       setBusy(true);
       try {
+        if(multiple) {
+          if(checkedIds.length>200) {message.warning('一次最多选择 200 个分镜');return;}
+          const selection=JSON.stringify(checkedIds);
+          if(batchKey.current.selection!==selection) batchKey.current={selection,key:id()};
+          const result=await api<{taskIds:string[]}>('doubao-local/batches','POST',{
+            projectId,shotIds:checkedIds,requestKey:batchKey.current.key,mode:'selected-shots',
+          });
+          batchKey.current={selection:'',key:''};
+          message.success(`已选 ${result.taskIds.length} 镜已在本地豆包队列中`);
+          return;
+        }
         const created=await api<LocalTask>('doubao-local/tasks','POST',{shotId,requestKey:requestKey.current});
         setTask(created);requestKey.current=id();
         message.success('已加入本地豆包队列');
       } catch(error) {message.error((error as Error).message);}
       finally {setBusy(false);}
-    }}>本地豆包生成</Button>
+    }}>{multiple ? `本地豆包生成（${checkedIds.length} 镜）` : '本地豆包生成'}</Button>
     <Button size="small" onClick={()=>setQueueOpen(true)}>豆包队列{queue? `（${queue.active.length+queue.waiting.length}）`:''}</Button>
     {quota && !queueError && <Tag
       color={quota.available?'blue':'default'}

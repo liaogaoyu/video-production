@@ -747,7 +747,7 @@ export function ShotsPage() {
                   <Button size="small" onClick={saveShot} loading={saving} disabled={!dirty}>
                     保存修改
                   </Button>
-                  <DoubaoLocal key={selected.id} shotId={selected.id} saved={draft.prompt === selected.prompt && !saving} onComplete={refreshProject} />
+                  <DoubaoLocal key={selected.id} shotId={selected.id} checkedIds={checkedInEpisode} projectId={project!.id} saved={!dirty && !saving} onComplete={refreshProject} />
                 </Space>
               </div>
 
