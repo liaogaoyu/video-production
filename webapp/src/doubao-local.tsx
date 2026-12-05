@@ -11,7 +11,7 @@ type LocalTask = {
 };
 type AccountUsage = {
   quotaKey:string; accountLabel?:string|null; dbCount:number; dbSeconds:number;
-  seedCount:number; seedSeconds:number; usedCount:number; usedSeconds:number;
+  succeededSeconds:number; seedCount:number; seedSeconds:number; usedCount:number; usedSeconds:number;
   canAccept:boolean; remainingBeforeLimit:number; standardSlots:number;
 };
 type QuotaDetails = {
@@ -178,7 +178,7 @@ export function DoubaoLocal({shotId, checkedIds, projectId, saved, queue, setQue
       await api('doubao-local/usage-seed','POST',payload);
       const fresh=await api<LocalQueue>('doubao-local/queue');
       setQueue(fresh);
-      message.success(`已记录「${target}」今日累计已用 ${seedSeconds}s`);
+      message.success(`已记录「${target}」今日派单已用额度 ${seedSeconds}s`);
     } catch(error) {message.error((error as Error).message);}
     finally {setSeeding(false);}
   };
@@ -236,7 +236,7 @@ export function DoubaoLocal({shotId, checkedIds, projectId, saved, queue, setQue
           message={queue.worker.online?'本地执行器在线':'本地执行器暂时失联'}
           description={queue.worker.seen_at?`最后连接：${time(queue.worker.seen_at)}`:'尚未收到执行器的连接记录。'}/>
         {quotaDetails && !!quotaDetails.accounts.length && <details>
-          <summary>各账号今日秒数与手动额度补录（{quotaDetails.accounts.length} 个账号）</summary>
+          <summary>各账号今日成功时长与派单额度（{quotaDetails.accounts.length} 个账号）</summary>
           <Space direction="vertical" size="small" style={{width:'100%',marginTop:8}}>
             <Space wrap>
               {quotaDetails.accounts.map(acc=><Tag
@@ -247,7 +247,7 @@ export function DoubaoLocal({shotId, checkedIds, projectId, saved, queue, setQue
                   setSeedTarget(acc.accountLabel||acc.quotaKey);
                   setSeedSeconds(acc.usedSeconds||0);
                 }}>
-                {acc.accountLabel||acc.quotaKey}：已用 {acc.usedSeconds}s{acc.seedSeconds>0?`（含补录 ${acc.seedSeconds}s）`:''} · {acc.canAccept?(acc.remainingBeforeLimit>=4?`可再凑 ${acc.remainingBeforeLimit}s + 15s`:'还可再接 1 条（最长 15s）'):'已满门槛'}
+                {acc.accountLabel||acc.quotaKey}：成功生成 {acc.succeededSeconds} 秒 · {acc.canAccept?(acc.remainingBeforeLimit>=4?`可再凑 ${acc.remainingBeforeLimit}s + 15s`:'还可再接 1 条（最长 15s）'):'已满门槛'}
               </Tag>)}
             </Space>
             <Space wrap>
@@ -262,13 +262,13 @@ export function DoubaoLocal({shotId, checkedIds, projectId, saved, queue, setQue
                 size="small"
                 min={0}
                 max={300}
-                addonBefore="累计已用"
+                addonBefore="派单已用额度"
                 addonAfter="秒"
                 value={seedSeconds}
                 onChange={v=>setSeedSeconds(typeof v==='number'?v:0)}
               />
               <Button size="small" type="primary" loading={seeding} onClick={()=>void submitSeed()}>
-                保存今日已用秒数
+                保存今日派单额度
               </Button>
             </Space>
           </Space>

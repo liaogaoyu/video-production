@@ -1212,3 +1212,20 @@ test('confirmed enterprise failure closes daily quota and retries the frozen sho
   assert.equal(retry.shot_id,shot.id);
   assert.equal(retry.prompt,task.prompt);
 });
+
+test('successful seconds exclude failed attempts, manual adjustments and pending work',async t=>{
+  const {queue,shot}=setup(t);
+  const account=[accounts[0]];
+  const first=queue.enqueue(shot.id,'one');
+  const next=queue.enqueue(shot.id,'two');
+  queue.claim('mac',account);runToVideo(queue,first.id);
+  await queue.upload(first.id,'mac',fixture());
+  queue.claim('mac',account);
+  for(const state of ['prepared','submitting','running']) queue.update(next.id,'mac',state);
+  const usage=()=>queue.overview().quota_details.accounts[0];
+  assert.equal(usage().succeededSeconds,10);
+  queue.update(next.id,'mac','failed','豆包当前任务节点明确显示视频生成失败');
+  queue.seedManualUsage({quotaKey:account[0].quotaKey,extraSeconds:19});
+  assert.equal(usage().succeededSeconds,10);
+  assert.equal(usage().canAccept,false);
+});

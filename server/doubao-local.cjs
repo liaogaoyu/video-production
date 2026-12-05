@@ -210,7 +210,8 @@ function createDoubaoQueue(services) {
   }
   function accountUsage(key, date, excludeId = '') {
     // The worker records this note only after verifying the rejection on the task's own canvas.
-    const row = db.prepare(`SELECT COUNT(*) AS used_count, COALESCE(SUM(duration), 0) AS used_seconds FROM doubao_local_tasks
+    const row = db.prepare(`SELECT COUNT(*) AS used_count, COALESCE(SUM(duration), 0) AS used_seconds,
+      COALESCE(SUM(CASE WHEN state='succeeded' THEN duration ELSE 0 END), 0) AS succeeded_seconds FROM doubao_local_tasks
       WHERE quota_key=? AND quota_day=? AND id<>? AND state NOT IN ('queued','cancelled')
         AND NOT (state='failed' AND note=?)`).get(key, date, excludeId, '豆包审核不通过，生成已停止');
     const seed = seedUsage(key, date);
@@ -223,6 +224,7 @@ function createDoubaoQueue(services) {
       quotaKey: key,
       dbCount,
       dbSeconds,
+      succeededSeconds: Number(row.succeeded_seconds),
       seedCount: seed.usedCount,
       seedSeconds: seed.usedSeconds,
       usedCount,
