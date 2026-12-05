@@ -120,6 +120,7 @@ function createScheduler({ repos, providers, owner = "worker", db, media, imageC
   async function exportOne() {
     const row = repos.accounts.nextExport();
     if (!row || !media) return;
+    let videoTemp;
     async function publishArchive(storageKey, files) {
       const file = media.locate(storageKey);
       await writeExportArchive(file, files);
@@ -143,12 +144,22 @@ function createScheduler({ repos, providers, owner = "worker", db, media, imageC
       if (row.kind === "videos" || row.kind === "jianying") {
         const plan = previous.plan || planVideoExport(project, db, media);
         if (!plan.clips.length) throw new Error("当前项目没有可导出的已完成分镜视频");
+        const paths = new Map();
+        for (const clip of plan.clips) {
+          let source = media.locate(clip.storageKey);
+          if (media.oss?.enabled && !fs.existsSync(source)) {
+            videoTemp ||= await fs.promises.mkdtemp(media.locate("export-video-"));
+            source = require("node:path").join(videoTemp, clip.mediaId);
+            await media.oss.ensureLocal(clip.storageKey, source);
+          }
+          paths.set(clip.storageKey, source);
+        }
         let manifest;
         if (row.kind === "jianying") {
-          const draft = buildDraft(plan, clip => media.locate(clip.storageKey));
+          const draft = buildDraft(plan, clip => paths.get(clip.storageKey));
           files.push(...draft.files); manifest = draft.manifest;
         } else {
-          for (const clip of plan.clips) files.push({ name: clip.file, sourcePath: media.locate(clip.storageKey) });
+          for (const clip of plan.clips) files.push({ name: clip.file, sourcePath: paths.get(clip.storageKey) });
           manifest = { kind: "storydock-video-pack", schemaVersion: 1, missing: plan.missing, clips: plan.clips.map(({storageKey,...clip})=>clip) };
         }
         files.push({ name: "manifest.json", data: Buffer.from(JSON.stringify(manifest, null, 2)) });
@@ -190,6 +201,8 @@ function createScheduler({ repos, providers, owner = "worker", db, media, imageC
       repos.accounts.finishExport(row.id, { status: "succeeded", storageKey, manifest });
     } catch (error) {
       repos.accounts.finishExport(row.id, { status: "failed", errorMessage: publicMessage(error.message), manifest: {} });
+    } finally {
+      if (videoTemp) await fs.promises.rm(videoTemp, {recursive:true,force:true});
     }
   }
 

@@ -8,7 +8,7 @@ function planVideoExport(project, db, media) {
       .sort((a,b)=>(b.createdAt||b.completedAt||'').localeCompare(a.createdAt||a.completedAt||'')||b.id.localeCompare(a.id))[0];
     const mediaId=job&&(job.mediaId||String(job.video||'').split('/').filter(Boolean).pop());
     const stored=mediaId&&db.prepare('SELECT * FROM media WHERE id=? AND project_id=?').get(mediaId,project.id);
-    if(!stored||!fs.existsSync(media.locate(stored.storage_key))){missing.push({id:shot.id,episode:shot.episode,number:shot.number,title:shot.title,reason:'没有可下载的已完成视频'});continue;}
+    if(!stored||(!media.oss?.enabled&&!fs.existsSync(media.locate(stored.storage_key)))){missing.push({id:shot.id,episode:shot.episode,number:shot.number,title:shot.title,reason:'没有可下载的已完成视频'});continue;}
     const title=shot.title.replace(/[\\/:*?"<>|\x00-\x1f]/g,'_').slice(0,40).replace(/[. ]+$/,'')||'分镜';
     const file=`${String(clips.length+1).padStart(4,'0')}_E${String(shot.episode).padStart(3,'0')}_S${String(shot.number).padStart(4,'0')}_${title}_${shot.id.slice(0,8)}.mp4`;
     clips.push({shotId:shot.id,jobId:job.id,mediaId:stored.id,storageKey:stored.storage_key,episode:shot.episode,number:shot.number,title:shot.title,file});

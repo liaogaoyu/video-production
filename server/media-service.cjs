@@ -104,6 +104,16 @@ function createMediaService({ root, oss = null }) {
 
   async function writeAtomic(storageKey, bytes, mime, { onOssError } = {}) {
     const file = locate(storageKey);
+    const remoteVideo = oss?.enabled && mime?.startsWith("video/");
+    if (remoteVideo) {
+      try {
+        await oss.put(storageKey, bytes, mime, onOssError ? { signal: AbortSignal.timeout(12000) } : undefined);
+        return file;
+      } catch (error) {
+        if (!onOssError) throw error;
+        onOssError(error);
+      }
+    }
     await fs.promises.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
     const partial = `${file}.${crypto.randomUUID()}.partial`;
     try {
@@ -112,7 +122,7 @@ function createMediaService({ root, oss = null }) {
     } finally {
       await fs.promises.rm(partial, { force: true });
     }
-    if (oss?.enabled) {
+    if (oss?.enabled && !remoteVideo) {
       const options = onOssError ? { signal: AbortSignal.timeout(12000) } : undefined;
       try {
         await oss.put(storageKey, bytes, mime || "application/octet-stream", options);

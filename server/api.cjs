@@ -320,7 +320,7 @@ async function createHttpApp(services) {
     }
     reply.header("cache-control", "private, no-store");
     reply.header("vary", "Cookie");
-    if (row.source === "episode-final" && media.oss?.enabled && !fs.existsSync(media.locate(row.storage_key))) {
+    if ((row.source === "episode-final" || row.mime.startsWith("video/")) && media.oss?.enabled && !fs.existsSync(media.locate(row.storage_key))) {
       return reply.redirect(media.oss.signedUrl(row.storage_key, 3600, {
         method: request.method,
         disposition,
