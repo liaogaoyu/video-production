@@ -1196,3 +1196,19 @@ test('desktop account trigger supports Windows shortcuts and a unique nested ava
   assert.equal(driver.accountOf(tree),'用户甲');
   assert.equal(driver.accountOf([...tree,{...btn,title:'乙'},{role:'AXImage',description:'头像',parent:3}]),undefined);
 });
+
+test('confirmed enterprise failure closes daily quota and retries the frozen shot exactly once',t=>{
+  const {queue,shot}=setup(t);
+  const pool=[{label:'飞书用户 A的组织',quotaKey:'business'},accounts[0]];
+  const task=queue.enqueue(shot.id,'enterprise-test');
+  queue.claim('mac',pool);
+  for(const state of ['prepared','submitting','running']) queue.update(task.id,'mac',state);
+  const fail=()=>queue.update(task.id,'mac','failed','豆包当前任务节点明确显示视频生成失败');
+  fail(); fail();
+  assert.equal(queue.overview().waiting.length,1);
+  assert.equal(queue.overview().quota_details.accounts.find(a=>a.quotaKey==='business').canAccept,false);
+  const retry=queue.claim('mac',pool).task;
+  assert.equal(retry.account_label,accounts[0].label);
+  assert.equal(retry.shot_id,shot.id);
+  assert.equal(retry.prompt,task.prompt);
+});

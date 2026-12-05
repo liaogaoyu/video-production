@@ -129,6 +129,13 @@ function ossFailureReason(error) {
   return Number.isInteger(error.statusCode) ? `OSS 返回 HTTP ${error.statusCode}` : '无法连接 OSS';
 }
 
+function organizationAccount(label) {
+  // The client combines the nickname and organization in one display label.
+  const parts = String(label || '').trim().split(/\s+/u);
+  return parts.length > 1 && label !== 'C7 王城淇' &&
+    !['飞书个人版', '免费体验', '体验套餐'].includes(parts.at(-1));
+}
+
 function createDoubaoQueue(services) {
   const { db } = services;
   db.exec(`CREATE TABLE IF NOT EXISTS doubao_local_tasks (
@@ -503,8 +510,16 @@ function createDoubaoQueue(services) {
       return get(id);
     });
   }
+  function queueReplacement(task, now) {
+    // Keep the original attempt for history and use a fresh ID for the worker's canvas.
+    db.prepare(`INSERT INTO doubao_local_tasks
+      (id,request_key,created_at,updated_at,shot_id,project_id,prompt,references_json,prompt_original,duration,ratio,model,note)
+      SELECT ?,?,?,?,shot_id,project_id,prompt,references_json,prompt_original,duration,ratio,model,?
+      FROM doubao_local_tasks WHERE id=? ON CONFLICT(request_key) DO NOTHING`)
+      .run(crypto.randomUUID(), 'quota-retry-' + task.id, now, now, '原账号今日额度已用完，等待其他账号领取', task.id);
+  }
   function update(id, workerId, state, note = '') {
-    return transaction(db, () => {
+    const result = transaction(db, () => {
       const task = owned(id, workerId);
       if(state==='account_missing') {
         if(!['claimed','prepared'].includes(task.state) || !task.account_label)
@@ -521,13 +536,31 @@ function createDoubaoQueue(services) {
         throw new ApiError(409, 'invalid_transition', '任务状态不允许此操作');
       if (state === 'submitting' && task.state !== 'submitting') {
         const today=day();
-        if(!accountUsage(task.quota_key,today,id).canAccept) throw new ApiError(409,'daily_limit','该账号今日额度已用完，保留任务供核对');
+        if (!accountUsage(task.quota_key,today,id).canAccept) {
+          const now = new Date().toISOString();
+          db.prepare("UPDATE doubao_local_tasks SET state='cancelled',note=?,updated_at=? WHERE id=?")
+            .run('提交前账号额度已用完，已安排换号', now, id);
+          queueReplacement(task, now);
+          return null;
+        }
         db.prepare('UPDATE doubao_local_tasks SET quota_day=? WHERE id=?').run(today,id);
       }
+      const now = new Date().toISOString();
+      const generationFailed = ['豆包原任务明确显示视频生成失败','豆包当前任务节点明确显示视频生成失败'].includes(note);
+      const quotaRejected = /^(?:豆包)?(?:该账号|当前账号|今日|今天|每日|生成|视频生成)*(?:额度|生成次数)(?:不足|已用完|已耗尽|已达上限)[。！!]?$/u.test(note);
+      if (state === 'failed' && task.state !== 'failed' && (quotaRejected || (generationFailed && organizationAccount(task.account_label)))) {
+        const date = task.quota_day || day();
+        const seed = seedUsage(task.quota_key, date);
+        seedManualUsage({quotaKey:task.quota_key, quotaDay:date, usedCount:seed.usedCount,
+          extraSeconds:Math.max(seed.usedSeconds, DAILY_PRE_SUBMIT_SECONDS_LIMIT)});
+        queueReplacement(task, now);
+      }
       db.prepare('UPDATE doubao_local_tasks SET state=?,note=?,updated_at=? WHERE id=?')
-        .run(state, String(note).slice(0,1000), new Date().toISOString(), id);
+        .run(state, String(note).slice(0,1000), now, id);
       return get(id);
     });
+    if (!result) throw new ApiError(409,'daily_limit','账号今日额度已用完，已自动换号排队');
+    return result;
   }
   async function upload(id, workerId, bytes) {
     const original = owned(id, workerId);
