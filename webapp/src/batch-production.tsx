@@ -53,13 +53,13 @@ export default function BatchProductionPage() {
     let polling = false;
     let finished = "";
     async function poll() {
-      if (polling) return;
+      if (polling || document.hidden) return;
       polling = true;
       try {
         const queue = await api<{
           active: QueueTask[]; waiting: QueueTask[]; recent: Array<QueueTask & { id: string }>;
           worker: { online: boolean }; quota?: { available: number };
-        }>("doubao-local/queue");
+        }>("doubao-local/queue?view=summary&projectId="+encodeURIComponent(projectId));
         if (!live) return;
         setTasks([...queue.active, ...queue.waiting, ...queue.recent]);
         setOnline(queue.worker.online);
@@ -74,9 +74,10 @@ export default function BatchProductionPage() {
       } finally { polling = false; }
     }
     void poll();
-    const timer = window.setInterval(poll, 5000);
-    return () => { live = false; clearInterval(timer); };
-  }, [admin, refreshProject]);
+    const timer = window.setInterval(poll, 30000);
+    document.addEventListener("visibilitychange",poll);
+    return () => { live = false; clearInterval(timer); document.removeEventListener("visibilitychange",poll); };
+  }, [admin, projectId, refreshProject]);
 
   async function run(action: string, fn: () => Promise<void>) {
     setBusy(action);

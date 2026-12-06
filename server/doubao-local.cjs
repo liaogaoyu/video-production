@@ -454,7 +454,27 @@ function createDoubaoQueue(services) {
       return {ok:true};
     });
   }
-  function overview() {
+  function overview({compact=false, dialog=false, projectId, episode} = {}) {
+    if (compact) {
+      const scope = 't.project_id=?' + (episode ? ' AND s.episode=?' : '');
+      const args = episode ? [projectId,episode] : [projectId];
+      const fields = 't.id,t.shot_id,t.state,t.updated_at';
+      const joins = ' FROM doubao_local_tasks t LEFT JOIN shots s ON s.id=t.shot_id ';
+      const waiting = db.prepare(`SELECT ${fields} ${joins} WHERE ${scope} AND t.state='queued' ORDER BY t.created_at,t.rowid`).all(...args);
+      const active = db.prepare(`SELECT ${fields},t.note,w.phase,w.completed,w.total ${joins}
+        LEFT JOIN doubao_local_worker_status w ON w.worker_id=t.worker_id AND w.task_id=t.id
+        WHERE ${scope} AND t.state NOT IN ('queued','succeeded','failed','cancelled') ORDER BY t.created_at,t.rowid`).all(...args);
+      const recent = db.prepare(`SELECT ${fields} ${joins} WHERE ${scope} AND t.state IN ('succeeded','failed','cancelled')
+        ORDER BY t.updated_at DESC,t.rowid DESC LIMIT 200`).all(...args);
+      const queued = db.prepare("SELECT id,duration FROM doubao_local_tasks WHERE state='queued' ORDER BY created_at,rowid").all();
+      const count = db.prepare("SELECT count(*) n FROM doubao_local_tasks WHERE state NOT IN ('succeeded','failed','cancelled')").get().n;
+      const keys = activePoolKeys();
+      const quota = keys.length ? {available:simulateQueueOnPool(keys,queued,day()).remainingAccounts.reduce(
+        (sum,a)=>sum+standardSlotsForUsage(a.usedSeconds,a.usedCount),0),total:keys.length*standardSlotsForUsage(0,0)} : null;
+      const {seen_at}=db.prepare(`SELECT MAX(w.seen_at) AS seen_at FROM doubao_local_worker_status w LEFT JOIN
+        doubao_local_devices d ON d.id=w.worker_id WHERE d.revoked_at IS NULL`).get();
+      return {active,waiting,recent, count,quota,worker:{seen_at,online:!!seen_at&&Date.now()-Date.parse(seen_at)<60000}};
+    }
     const fields=`t.id,t.shot_id,t.state,t.note,t.account_label,t.duration,t.created_at,t.updated_at,
       p.name AS project_name,s.episode,s.number,s.title,
       w.phase,w.completed,w.total,w.seen_at,w.interruption_json`;
@@ -466,7 +486,7 @@ function createDoubaoQueue(services) {
         ...task,interruption:interruption_json?JSON.parse(interruption_json):null,
       }));
     const recent=db.prepare(`SELECT ${fields} ${joins} WHERE t.state IN ('succeeded','failed','cancelled')
-      ORDER BY t.updated_at DESC,t.rowid DESC LIMIT 200`).all();
+      ORDER BY t.updated_at DESC,t.rowid DESC LIMIT ?`).all(dialog ? 20 : 200);
     const {seen_at}=db.prepare(`SELECT MAX(w.seen_at) AS seen_at FROM doubao_local_worker_status w
       LEFT JOIN doubao_local_devices d ON d.id=w.worker_id WHERE d.revoked_at IS NULL`).get();
     const account_reports=db.prepare(`SELECT d.id,d.label,r.labels_json,r.seen_at FROM doubao_local_account_reports r
@@ -660,7 +680,13 @@ function registerDoubaoLocal(app, services) {
     }
   });
   app.post(prefix+'/devices',async request=>issueDevice(services,String(request.body?.label||'Mac豆包执行器')));
-  app.get(prefix+'/queue',async()=>queue.overview());
+  app.get(prefix+'/queue',async request=>{
+    const {view,projectId,episode}=request.query;
+    if(view!=='summary') return queue.overview({dialog:view==='dialog'});
+    if(typeof projectId!=='string'||!projectId||projectId.length>100 || (episode!==undefined&&!/^\d{1,9}$/.test(episode)))
+      throw new ApiError(400,'invalid_scope','请选择有效的项目与分集');
+    return queue.overview({compact:true,projectId,episode});
+  });
   app.get(prefix + '/tasks', async () => queue.list());
   app.get(prefix + '/tasks/:id', async request => {
     const task=queue.get(request.params.id);

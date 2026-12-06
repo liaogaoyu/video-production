@@ -1229,3 +1229,18 @@ test('successful seconds exclude failed attempts, manual adjustments and pending
   assert.equal(usage().succeededSeconds,10);
   assert.equal(usage().canAccept,false);
 });
+
+test('compact queue keeps global counts and quota while limiting tasks to the requested episode',t=>{
+  const {queue,shot,services}=setup(t);
+  const projectId=services.repos.content.listProjects()[0].id;
+  const other=services.repos.content.createShot({projectId,episode:2,number:1,title:'另集',prompt:'测试',duration:10});
+  const first=queue.enqueue(shot.id,'summary-one');
+  queue.enqueue(other.id,'summary-two');
+  queue.claim('mac',accounts);
+  const summary=queue.overview({compact:true,projectId,episode:1});
+  assert.equal(summary.count,2);
+  assert.deepEqual(summary.active.map(t=>t.id),[first.id]);
+  assert.deepEqual(summary.waiting,[]);
+  assert.deepEqual(summary.quota,queue.overview().quota);
+  assert.equal(summary.account_reports,undefined);
+});

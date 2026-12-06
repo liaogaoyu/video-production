@@ -20,6 +20,7 @@ type QuotaDetails = {
   maxRemainingSeconds:number; accounts:AccountUsage[];
 };
 export type LocalQueue = {
+  count?:number;
   active:LocalTask[]; waiting:LocalTask[]; recent:LocalTask[];
   worker:{online:boolean; seen_at:string|null};
   quota?:{available:number; total:number}|null;
@@ -103,7 +104,7 @@ function QueueList({title,tasks,waiting=false,onResume,resuming}:{title:string;t
       </List.Item>}/>
   </section>;
 }
-export function DoubaoLocal({shotId, checkedIds, projectId, saved, queue, setQueue, onComplete}:{queue?:LocalQueue; setQueue:React.Dispatch<React.SetStateAction<LocalQueue|undefined>>; shotId:string; checkedIds:string[]; projectId:string; saved:boolean; onComplete:()=>Promise<void>}) {
+export function DoubaoLocal({shotId, checkedIds, projectId, episode, saved, queue, setQueue, onComplete}:{queue?:LocalQueue; setQueue:React.Dispatch<React.SetStateAction<LocalQueue|undefined>>; shotId:string; checkedIds:string[]; projectId:string; episode:number; saved:boolean; onComplete:()=>Promise<void>}) {
   const {user} = useWorkspace();
   const {message} = App.useApp();
   const [task,setTask] = useState<LocalTask>();
@@ -122,11 +123,18 @@ export function DoubaoLocal({shotId, checkedIds, projectId, saved, queue, setQue
   const admin = !user || user.role === 'admin';
   useEffect(()=>{
     if (!admin) return;
-    let stopped=false;
+    let stopped=false, polling=false;
+    let timer:ReturnType<typeof setTimeout>;
+    let delay=15000;
     const poll=async()=>{
+      if(stopped || polling || document.hidden) return;
+      clearTimeout(timer);
+      polling=true;
       try {
         const version=++revision.current;
-        const overview=await api<LocalQueue>('doubao-local/queue');
+        const overview=await api<LocalQueue>(queueOpen ? 'doubao-local/queue?view=dialog' :
+          'doubao-local/queue?view=summary&projectId='+encodeURIComponent(projectId)+'&episode='+episode);
+        delay=(overview.count ?? overview.active.length+overview.waiting.length)>0 ? 15000 : 60000;
         if (stopped || version!==revision.current) return;
         setQueue(overview);
         setQueueError(false);
@@ -137,11 +145,12 @@ export function DoubaoLocal({shotId, checkedIds, projectId, saved, queue, setQue
           await onComplete();
         }
       } catch { if(!stopped) setQueueError(true); }
+      finally {polling=false; if(!stopped) timer=setTimeout(poll,delay);}
     };
     void poll();
-    const timer=setInterval(()=>void poll(),5000);
-    return ()=>{stopped=true;clearInterval(timer);};
-  },[admin,shotId,onComplete]);
+    document.addEventListener("visibilitychange",poll);
+    return ()=>{stopped=true;clearTimeout(timer);document.removeEventListener("visibilitychange",poll);};
+  },[admin,shotId,onComplete,queueOpen,projectId,episode]);
   if(!admin) return null;
   const active=task && !terminal.includes(task.state);
   const quota=queue?.quota;
@@ -153,7 +162,7 @@ export function DoubaoLocal({shotId, checkedIds, projectId, saved, queue, setQue
       const known=new Set([...base.active,...base.waiting].map(t=>t.id));
       const added=ids.flatMap((shot_id,i)=>known.has(taskIds[i]) ? [] :
         [{id:taskIds[i],shot_id,state:'queued',note:''}]);
-      return {...base,waiting:[...base.waiting,...added]};
+      return {...base,count:base.count===undefined?undefined:base.count+added.length,waiting:[...base.waiting,...added]};
     });
   }
   const resume=async (paused:LocalTask)=>{
@@ -176,7 +185,7 @@ export function DoubaoLocal({shotId, checkedIds, projectId, saved, queue, setQue
         ? {quotaKey:matchedKey,totalUsedSeconds:seedSeconds}
         : {accountLabel:target,totalUsedSeconds:seedSeconds};
       await api('doubao-local/usage-seed','POST',payload);
-      const fresh=await api<LocalQueue>('doubao-local/queue');
+      const fresh=await api<LocalQueue>('doubao-local/queue?view=dialog');
       setQueue(fresh);
       message.success(`已记录「${target}」今日派单已用额度 ${seedSeconds}s`);
     } catch(error) {message.error((error as Error).message);}
@@ -205,7 +214,7 @@ export function DoubaoLocal({shotId, checkedIds, projectId, saved, queue, setQue
       } catch(error) {message.error((error as Error).message);}
       finally {setBusy(false);}
     }}>{multiple ? `本地豆包生成（${checkedIds.length} 镜）` : '本地豆包生成'}</Button>
-    <Button size="small" onClick={()=>setQueueOpen(true)}>豆包队列{queue? `（${queue.active.length+queue.waiting.length}）`:''}</Button>
+    <Button size="small" onClick={()=>setQueueOpen(true)}>豆包队列{queue? `（${queue.count??queue.active.length+queue.waiting.length}）`:''}</Button>
     {quota && !queueError && <Tag
       color={quota.available?'blue':'default'}
       title={quotaDetails?`可继续提交 ${quotaDetails.openAccounts} 个号 · 最高约 ${quotaDetails.maxRemainingSeconds}s`:undefined}>

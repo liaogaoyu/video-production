@@ -751,7 +751,7 @@ export function ShotsPage() {
                   <Button size="small" onClick={saveShot} loading={saving} disabled={!dirty}>
                     保存修改
                   </Button>
-                  <DoubaoLocal key={selected.id} shotId={selected.id} queue={doubaoQueue} setQueue={setDoubaoQueue} checkedIds={checkedInEpisode} projectId={project!.id} saved={!dirty && !saving} onComplete={refreshProject} />
+                  <DoubaoLocal episode={selected.episode} key={selected.id} shotId={selected.id} queue={doubaoQueue} setQueue={setDoubaoQueue} checkedIds={checkedInEpisode} projectId={project!.id} saved={!dirty && !saving} onComplete={refreshProject} />
                 </Space>
               </div>
 
