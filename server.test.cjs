@@ -784,3 +784,24 @@ test('a new asset can generate with uploaded reference images before any asset i
   assert.ok(input.references[0].mediaId);
  }finally{await c.close();}
 });
+
+test('project job poll omits unchanged history and reports inserted, changed and deleted jobs',async()=>{
+  const ctx=await start();
+  try {
+    const {project}=ctx.services.repos.content.createProject({name:'增量查询'});
+    const base='/api/v1/projects/'+project.id;
+    const read=async url=>{const r=await ctx.app.inject({url});assert.equal(r.statusCode,200,r.body);return r.json();};
+    const {jobsRevision}=await read(base);
+    const poll=since=>read(base+'/jobs?view=changes&since='+since);
+    assert.deepEqual(await poll(jobsRevision),{revision:jobsRevision});
+    const db=ctx.services.db;
+    db.prepare("INSERT INTO jobs(id,project_id,source_id,batch_id,kind,status,provider,model,config_snapshot,input_snapshot,created_at,updated_at) VALUES('poll-job',?,'shot','batch','video','queued','local','test','{}','{}','now','now')").run(project.id);
+    const added=await poll(jobsRevision);
+    assert.equal(added.jobs[0].id,'poll-job');
+    db.exec("UPDATE jobs SET queue_note='已提交' WHERE id='poll-job'");
+    const changed=await poll(added.revision);
+    assert.equal(changed.jobs[0].queueNote,'已提交');
+    db.exec("DELETE FROM jobs WHERE id='poll-job'");
+    assert.deepEqual((await poll(changed.revision)).removed,['poll-job']);
+  } finally {await ctx.close();}
+});
