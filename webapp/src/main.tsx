@@ -119,11 +119,12 @@ function Workspace({
   const detailId = ["projects","wallet","settings","admin"].includes(where.page) ? "" : where.project;
   const project = detail?.id === detailId ? detail : undefined;
   const detailRequest = useRef(0);
+  const jobsRevision = useRef("");
   const refreshProject = useCallback(async () => {
     if (!detailId) return;
     const sequence = ++detailRequest.current;
-    const r = await api<{ project: Project }>("projects/" + detailId);
-    if (sequence === detailRequest.current) setDetail(r.project);
+    const r = await api<{ project: Project; jobsRevision:string }>("projects/" + detailId);
+    if (sequence === detailRequest.current) { jobsRevision.current = r.jobsRevision; setDetail(r.project); }
   }, [detailId]);
   useEffect(() => {
     let active = true;
@@ -158,30 +159,38 @@ function Workspace({
       if (refreshBusy.current || document.hidden) return;
       refreshBusy.current = true;
       try {
-        const r = await api<{ jobs: Job[] }>(
-          "projects/" + project.id + "/jobs",
+        const since = jobsRevision.current;
+        const sequence = detailRequest.current;
+        const r = await api<{revision:string; reset?:boolean; jobs?:Job[]; removed?:string[]}>(
+          "projects/" + project.id + "/jobs?view=changes&since=" + encodeURIComponent(since),
         );
-        if (!alive) return;
-        setDetail(p => p?.id === project.id ? { ...p, data: { ...p.data, jobs: r.jobs } } : p);
-        if (
-          r.jobs.some(
-            (j) =>
-              j.status === "done" &&
-              !project.data.jobs.some(
-                (old) => old.id === j.id && old.status === "done",
-              ),
-          )
-        )
+        if (!alive || sequence !== detailRequest.current || !r.jobs) return;
+        if (r.jobs.some(j => j.status === "done" && !project.data.jobs.some(old => old.id === j.id && old.status === "done"))) {
           await refreshProject();
+          return;
+        }
+        jobsRevision.current = r.revision;
+        const changes = r.jobs;
+        setDetail(p => {
+          if (p?.id !== project.id) return p;
+          const merged = new Map(p.data.jobs.map(j => [j.id,j]));
+          for (const id of r.removed || []) merged.delete(id);
+          for (const j of changes) merged.set(j.id,j);
+          const jobs = r.reset ? changes : [...merged.values()].sort((a,b)=>a.createdAt.localeCompare(b.createdAt)||a.id.localeCompare(b.id));
+          return {...p,data:{...p.data,jobs}};
+        });
       } catch {
       } finally {
         refreshBusy.current = false;
       }
     };
-    const timer = setInterval(poll, 4000);
+    const busy = project.data.jobs.some(j => ["queued","submitting","remote_running","downloading"].includes(j.status));
+    const timer = setInterval(poll, busy ? 15000 : 60000);
+    document.addEventListener("visibilitychange",poll);
     return () => {
       alive = false;
       clearInterval(timer);
+      document.removeEventListener("visibilitychange",poll);
     };
   }, [project?.id, project?.data.jobs, refreshProject]);
   const context = {

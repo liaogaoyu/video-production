@@ -146,7 +146,25 @@ async function createHttpApp(services) {
     reply.code(201);
     return { project: await shownProject(graph) };
   });
-  app.get("/api/v1/projects/:id", async (request) => ({ project: await shownProject(repos.content.graph(request.params.id)) }));
+  // Keep only small change markers, never signed media URLs or job payloads.
+  const jobSnapshots = new Map();
+  function snapshotJobs(projectId) {
+    const rows = services.db.prepare(`SELECT j.id,j.updated_at,j.version,j.status,j.queue_note,j.media_id,j.error_message,
+      b.updated_at billing_updated,b.status billing_status,b.charged,b.due,b.actual_amount
+      FROM jobs j LEFT JOIN job_billing b ON b.job_id=j.id WHERE j.project_id=? ORDER BY j.id`).all(projectId);
+    const revision = crypto.createHash("sha256").update(projectId).update(JSON.stringify(rows)).digest("hex");
+    if (!jobSnapshots.has(revision)) {
+      const markers = new Map(rows.map(row => [row.id, JSON.stringify(row)]));
+      jobSnapshots.set(revision, {projectId,markers});
+      if (jobSnapshots.size > 32) jobSnapshots.delete(jobSnapshots.keys().next().value);
+    }
+    return revision;
+  }
+  app.get("/api/v1/projects/:id", async (request) => {
+    const graph = repos.content.graph(request.params.id);
+    const jobsRevision = snapshotJobs(request.params.id);
+    return {project:await shownProject(graph), jobsRevision};
+  });
   app.patch("/api/v1/projects/:id", async (request) => ({ project: await shownProject(repos.content.updateProject(request.params.id, request.body || {})) }));
   app.delete("/api/v1/projects/:id", async (request) => repos.content.deleteProject(request.params.id));
 
@@ -201,9 +219,20 @@ async function createHttpApp(services) {
     reply.code(202);
     return result;
   });
-  app.get("/api/v1/projects/:id/jobs", async (request) => ({
-    jobs: await shownJobs(repos.jobs.rawJobs(request.params.id)),
-  }));
+  app.get("/api/v1/projects/:id/jobs", async (request) => {
+    const projectId = request.params.id;
+    if (request.query.view !== "changes") return {jobs:await shownJobs(repos.jobs.rawJobs(projectId))};
+    const previous = jobSnapshots.get(request.query.since);
+    const revision = snapshotJobs(projectId);
+    if (revision === request.query.since) return {revision};
+    if (previous?.projectId !== projectId) return {revision, reset:true, jobs:await shownJobs(repos.jobs.rawJobs(projectId))};
+    const current = jobSnapshots.get(revision).markers;
+    const changed = [...current.keys()].filter(id => current.get(id) !== previous.markers.get(id));
+    const removed = [...previous.markers.keys()].filter(id => !current.has(id));
+    const rows = services.db.prepare("SELECT * FROM jobs WHERE project_id=? AND id IN (SELECT value FROM json_each(?)) ORDER BY created_at,id")
+      .all(projectId,JSON.stringify(changed));
+    return {revision, jobs:await shownJobs(rows), removed};
+  });
   app.post("/api/v1/jobs/:id/retry", async (request, reply) => {
     reply.code(202);
     return { job: (await shownJobs([repos.jobs.retryJob(request.params.id, { confirm: Boolean(request.body?.confirm) })]))[0] };
