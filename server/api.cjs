@@ -161,9 +161,19 @@ async function createHttpApp(services) {
     return revision;
   }
   app.get("/api/v1/projects/:id", async (request) => {
-    const graph = repos.content.graph(request.params.id);
+    const storyboard = request.query.view === "storyboard";
+    const graph = storyboard ? repos.content.storyboardGraph(request.params.id,request.query.episode) : repos.content.graph(request.params.id);
     const jobsRevision = snapshotJobs(request.params.id);
-    return {project:await shownProject(graph), jobsRevision};
+    if (!storyboard) return {project:await shownProject(graph), jobsRevision};
+    const href = await hrefFor(graph.mediaRows);
+    const project = presentProject(graph,href);
+    const images = new Map(graph.versions.map(v=>[v.asset_id,href(v.media_id)]));
+    project.data.assets = project.data.assets.map(a=>({id:a.id,name:a.name,locked:a.locked,
+      ...(images.has(a.id) && a.type!=="音色" ? {image:images.get(a.id)} : {})}));
+    project.data.episodes.forEach((e,i)=>{e.shotCount=graph.episodes[i].shot_count;});
+    delete project.scriptText;
+    delete project.synopsis;
+    return {project,jobsRevision};
   });
   app.patch("/api/v1/projects/:id", async (request) => ({ project: await shownProject(repos.content.updateProject(request.params.id, request.body || {})) }));
   app.delete("/api/v1/projects/:id", async (request) => repos.content.deleteProject(request.params.id));
@@ -529,6 +539,18 @@ async function createHttpApp(services) {
     let data;try{data=JSON.parse(payload);}catch{return payload;}
     const clean=(value)=>{if(!value||typeof value!=='object')return;if(value.id&&value.sourceId&&value.status){const b=services.db.prepare('SELECT reserved,charged,due,actual_amount,status,snapshot,usage_json FROM job_billing WHERE job_id=?').get(value.id);if(b){const snap=JSON.parse(b.snapshot);value.model=snap.modelName;value.billing={currency:"CNY",reserved:b.reserved,charged:b.charged,due:b.due,actualAmount:b.actual_amount,status:b.status,basis:JSON.parse(b.usage_json||'{}').source||snap.source};}}for(const k of Object.keys(value)){if(request.appUser.role==='user'&&['accountId','submitId','provider'].includes(k))delete value[k];else clean(value[k]);}};
     clean(data);return JSON.stringify(data);
+  });
+  // Compress the final tenant-filtered JSON on both direct and proxied deployments.
+  const gzip = require("node:util").promisify(require("node:zlib").gzip);
+  app.addHook("onSend",async (request,reply,payload)=>{
+    if (request.method!=="GET" || request.routeOptions.url!=="/api/v1/projects/:id" ||
+        typeof payload!=="string" || payload.length<2048 || reply.statusCode!==200) return payload;
+    reply.header("Vary","Accept-Encoding");
+    const encodings=String(request.headers["accept-encoding"]||"").toLowerCase().split(",");
+    if (!encodings.some(value=>/^\s*gzip\s*(?:;\s*q=(?:1(?:\.0*)?|0?\.\d*[1-9]\d*))?\s*$/.test(value))) return payload;
+    const bytes=await gzip(payload,{level:4});
+    reply.header("Content-Encoding","gzip").header("Content-Length",bytes.length);
+    return bytes;
   });
   app.get("/*", async (request, reply) => {
     const raw = decodeURIComponent(request.url.split("?")[0]);

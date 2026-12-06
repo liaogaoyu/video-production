@@ -14,6 +14,7 @@ export interface Asset {
   references: { id: string; mediaId: string; url: string }[];
 }
 export interface Episode {
+  shotCount?: number;
   id: string;
   key: string;
   number: number;

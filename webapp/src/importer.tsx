@@ -26,20 +26,20 @@ export function Importer({
     [copied, setCopied] = useState(false),
     { message } = App.useApp();
   const parse = () => JSON.parse(text);
-  const scriptBody = (() => {
-    const episodes = project?.data?.episodes || [];
+  const scriptBody = (source: typeof project) => {
+    const episodes = source?.data?.episodes || [];
     const current =
       episodes.find((e) => e.id === episodeId) ||
       episodes.find((e) => e.body?.trim()) ||
       episodes[0];
     const parts = [
-      (project?.synopsis || project?.scriptText || "").trim() &&
-        `【整剧梗概】\n${project?.synopsis || project?.scriptText}`,
+      (source?.synopsis || source?.scriptText || "").trim() &&
+        `【整剧梗概】\n${source?.synopsis || source?.scriptText}`,
       current?.body?.trim() &&
         `【第 ${current.number} 集 · ${current.title}】\n${current.body}`,
     ].filter(Boolean);
     return parts.join("\n\n");
-  })();
+  };
   const check = async () => {
     setBusy(true);
     try {
@@ -115,10 +115,11 @@ export function Importer({
             setCopying(true);
             setCopied(false);
             try {
+              const source = kind === "shots" ? (await api<{project: NonNullable<typeof project>}>("projects/"+project!.id)).project : project;
               await copy(
                 kind === "shots"
-                  ? buildShotInstructions(storyboardSkill, project, scriptBody)
-                  : buildAssetInstructions(assetSkill, project, scriptBody),
+                  ? buildShotInstructions(storyboardSkill, source, scriptBody(source))
+                  : buildAssetInstructions(assetSkill, source, scriptBody(source)),
                 anchor,
               );
               setCopied(true);

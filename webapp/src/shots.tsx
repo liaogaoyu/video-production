@@ -295,7 +295,7 @@ export function ShotsPage() {
 
   const deleteEpisode = (episode = current) => {
     if (!episode) return;
-    const count = shots.filter(
+    const count = episode.shotCount ?? shots.filter(
       (s) =>
         s.episodeId === episode.id || (!s.episodeId && s.episode === episode.number),
     ).length;

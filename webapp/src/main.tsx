@@ -117,15 +117,20 @@ function Workspace({
   }, []);
   const selected = projects.find(p => p.id === where.project);
   const detailId = ["projects","wallet","settings","admin"].includes(where.page) ? "" : where.project;
-  const project = detail?.id === detailId ? detail : undefined;
+  const storyboard = where.page === "shots";
+  const detailUrl = detailId && ("projects/"+detailId+(storyboard ? "?view=storyboard&episode="+encodeURIComponent(where.episode||"") : ""));
+  const loadedUrl = useRef("");
+  const currentUrl = useRef(detailUrl);
+  currentUrl.current = detailUrl;
+  const project = detail?.id === detailId && loadedUrl.current===detailUrl ? detail : undefined;
   const detailRequest = useRef(0);
   const jobsRevision = useRef("");
   const refreshProject = useCallback(async () => {
-    if (!detailId) return;
+    if (!detailUrl || detailUrl!==currentUrl.current) return;
     const sequence = ++detailRequest.current;
-    const r = await api<{ project: Project; jobsRevision:string }>("projects/" + detailId);
-    if (sequence === detailRequest.current) { jobsRevision.current = r.jobsRevision; setDetail(r.project); }
-  }, [detailId]);
+    const r = await api<{ project: Project; jobsRevision:string }>(detailUrl);
+    if (sequence === detailRequest.current) { loadedUrl.current=detailUrl; jobsRevision.current = r.jobsRevision; setDetail(r.project); }
+  }, [detailUrl]);
   useEffect(() => {
     let active = true;
     setDetail(undefined);
@@ -165,6 +170,10 @@ function Workspace({
           "projects/" + project.id + "/jobs?view=changes&since=" + encodeURIComponent(since),
         );
         if (!alive || sequence !== detailRequest.current || !r.jobs) return;
+        if (storyboard) {
+          const visible = new Set(project.data.shots.map(s=>s.id));
+          r.jobs = r.jobs.filter(j=>visible.has(j.sourceId));
+        }
         if (r.jobs.some(j => j.status === "done" && !project.data.jobs.some(old => old.id === j.id && old.status === "done"))) {
           await refreshProject();
           return;

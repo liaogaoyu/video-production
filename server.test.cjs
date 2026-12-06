@@ -805,3 +805,23 @@ test('project job poll omits unchanged history and reports inserted, changed and
     assert.deepEqual((await poll(changed.revision)).removed,['poll-job']);
   } finally {await ctx.close();}
 });
+
+test("storyboard detail sends one episode and supports compressed project responses", async()=>{
+  const ctx=await start();
+  try {
+    const content=ctx.services.repos.content;
+    const {project}=content.createProject({name:"逐集读取"});
+    for(const episode of [1,2]) content.createShot({projectId:project.id,episode,number:1,title:"镜头",prompt:"画面".repeat(1200),duration:10});
+    const url="/api/v1/projects/"+project.id;
+    const full=(await ctx.app.inject({url})).json().project;
+    const second=full.data.episodes[1];
+    const res=await ctx.app.inject({url:url+"?view=storyboard&episode="+second.id,headers:{"accept-encoding":"gzip"}});
+    assert.equal(res.headers["content-encoding"],"gzip");
+    const scoped=JSON.parse(require("node:zlib").gunzipSync(res.rawPayload)).project;
+    assert.deepEqual(scoped.data.episodes.map(e=>e.shotCount),[1,1]);
+    assert.deepEqual(scoped.data.shots,full.data.shots.filter(s=>s.episodeId===second.id));
+    const fallback=await ctx.app.inject({url:url+"?view=storyboard",headers:{"accept-encoding":"gzip;q=0"}});
+    assert.equal(fallback.headers["content-encoding"],undefined);
+    assert.equal(fallback.json().project.data.shots[0].episode,1);
+  } finally {await ctx.close();}
+});

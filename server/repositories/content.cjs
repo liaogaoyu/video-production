@@ -49,6 +49,26 @@ function createContentRepository(db, { media, record }) {
     return findMentions(prompt, liveAssets(projectId).map((asset) => ({ id: asset.id, name: asset.name, externalKey: asset.external_key })));
   }
 
+  function storyboardGraph(projectId, requestedEpisode) {
+    const project = mustProject(projectId);
+    const episodes = db.prepare(`SELECT e.id,e.external_key,e.number,e.title,e.revision,e.status,
+      COALESCE(counts.n,0) shot_count FROM episodes e
+      LEFT JOIN (SELECT episode,count(*) n FROM shots WHERE project_id=? AND deleted_at IS NULL GROUP BY episode) counts
+      ON counts.episode=e.number WHERE e.project_id=? ORDER BY e.number,e.id`).all(projectId,projectId);
+    const episode = episodes.find(e=>e.id===requestedEpisode) || episodes[0];
+    const shots = episode ? db.prepare(`SELECT * FROM shots WHERE project_id=? AND deleted_at IS NULL
+      AND (episode_id=? OR (COALESCE(episode_id,'')='' AND episode=?)) ORDER BY number,id`)
+      .all(projectId,episode.id,episode.number) : [];
+    const ids = JSON.stringify(shots.map(s=>s.id));
+    const shotRefs = db.prepare("SELECT * FROM shot_references WHERE shot_id IN (SELECT value FROM json_each(?)) ORDER BY position").all(ids);
+    const assets = db.prepare("SELECT id,name,type,external_key,locked_version_id,created_at FROM assets WHERE project_id=? AND deleted_at IS NULL ORDER BY created_at DESC,id").all(projectId);
+    const versions = db.prepare(`SELECT v.id,v.asset_id,v.media_id FROM asset_versions v JOIN assets a ON a.selected_version_id=v.id
+      WHERE a.project_id=? AND a.id IN (SELECT asset_id FROM shot_references WHERE shot_id IN (SELECT value FROM json_each(?)))`).all(projectId,ids);
+    const jobs = db.prepare("SELECT * FROM jobs WHERE project_id=? AND source_id IN (SELECT value FROM json_each(?)) ORDER BY created_at,id").all(projectId,ids);
+    const mediaIds = [...versions,...jobs].map(row=>row.media_id).filter(Boolean);
+    const mediaRows = db.prepare("SELECT id,storage_key FROM media WHERE id IN (SELECT value FROM json_each(?))").all(JSON.stringify(mediaIds));
+    return {project,episodes,shots,assets,versions,shotRefs,jobs,mediaRows,references:[],projectReferences:[]};
+  }
   function graph(projectId) {
     const project = mustProject(projectId);
     const assets = liveAssets(projectId);
@@ -496,7 +516,7 @@ function createContentRepository(db, { media, record }) {
   }
 
   const content={
-    graph, projectSummaries, listProjects, createProject, updateProject, deleteProject, createAsset, updateAsset, deleteAsset,
+    graph, storyboardGraph, projectSummaries, listProjects, createProject, updateProject, deleteProject, createAsset, updateAsset, deleteAsset,
     readReferenceMedia, addProjectReference, deleteProjectReference, saveMedia, addVersion, addReference, deleteReference, setLockedVersion, createShot, updateShot, deleteShot, deleteShots,
     deleteAllShots, importAssets, importShots, mustProject, mustAsset, liveAssets,
   };
