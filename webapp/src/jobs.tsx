@@ -1,7 +1,8 @@
 import { money, billingSource } from "./money";
-import { useEffect, useRef, useState } from "react";
-import { paginateItems } from "./pagination.mjs";
+import { useCallback, useEffect, useRef, useState } from "react";
+
 import {
+  Alert,
   App,
   Button,
   Card,
@@ -11,6 +12,7 @@ import {
   Popconfirm,
   Select,
   Space,
+  Spin,
   Tag,
   Typography,
 } from "antd";
@@ -26,8 +28,8 @@ import { ProjectExport } from "./project-export";
 import type { Job } from "./types";
 import {Generation} from './generation';
 export function JobsPage() {
-  const { project, refreshProject,user } = useWorkspace(),
-    jobs = project!.data.jobs,
+  const { project,user } = useWorkspace(),
+    projectId = project!.id,
     [kind, setKind] = useState("all"),
     [status, setStatus] = useState("all"),
     [page, setPage] = useState(1),
@@ -37,39 +39,42 @@ export function JobsPage() {
     [exporting, setExporting] = useState(false),
     [regenerate,setRegenerate]=useState<Job|null>(null),
     { message, modal } = App.useApp();
-  const latest = (job: Job): Job => {
-    const seen = new Set<string>();
-    let j = job;
-    while (j.resubmittedJobId && !seen.has(j.id)) {
-      seen.add(j.id);
-      const next = jobs.find((x) => x.id === j.resubmittedJobId);
-      if (!next) break;
-      j = next;
-    }
-    return j;
-  };
-  const replacements = new Set(
-    jobs.map((j) => j.resubmittedJobId).filter(Boolean),
-  );
-  const filtered = jobs
-    .filter(
-      (j) =>
-        !replacements.has(j.id) &&
-        (kind === "all" || j.kind === kind) &&
-        (status === "all" || latest(j).status === status) &&
-        (!query || j.title.includes(query)),
-    )
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  const paging = paginateItems(filtered, page, pageSize);
-  const listRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (page !== paging.page) setPage(paging.page);
-  }, [page, paging.page]);
+  const [search,setSearch]=useState("");
+  const [result,setResult]=useState<{jobs:Job[];page:number;total:number;stats:{all:number;active:number;done:number}}>();
+  const [error,setError]=useState("");
+  const sequence=useRef(0);
+  const listRef=useRef<HTMLDivElement>(null);
+  useEffect(()=>{
+    const timer=setTimeout(()=>{setSearch(query);setPage(1);},250);
+    return ()=>clearTimeout(timer);
+  },[query]);
+  const refreshPage=useCallback(async()=>{
+    const version=++sequence.current;
+    const params=new URLSearchParams({view:"page",page:String(page),pageSize:String(pageSize),kind,status,q:search});
+    try {
+      const next=await api<NonNullable<typeof result>>(`projects/${projectId}/jobs?${params}`);
+      if(version!==sequence.current)return;
+      setResult(next);setError("");
+      if(next.page!==page)setPage(next.page);
+    } catch(e) {if(version===sequence.current)setError((e as Error).message);}
+  },[projectId,page,pageSize,kind,status,search]);
+  useEffect(()=>{
+    setResult(undefined);
+    void refreshPage();
+    return ()=>{sequence.current++;};
+  },[refreshPage]);
+  const active=result?.stats.active;
+  useEffect(()=>{
+    const poll=()=>{if(!document.hidden)void refreshPage();};
+    const timer=setInterval(poll,active?15000:60000);
+    document.addEventListener("visibilitychange",poll);
+    return ()=>{clearInterval(timer);document.removeEventListener("visibilitychange",poll);};
+  },[refreshPage,active]);
   const retry = async (j: Job) => {
     if(user&&j.status==='submit_unknown'){message.warning('原提交结果尚未确认，请联系管理员核对，暂不重新生成');return;}
     if(user&&j.status!=='download_failed'){setRegenerate(j);return;}
     await api("jobs/" + j.id + "/retry", "POST", { confirm: true });
-    await refreshProject();
+    await refreshPage();
     message.success(
       j.status === "download_failed" ? "已安排重新下载" : "任务已重新提交",
     );
@@ -108,7 +113,7 @@ export function JobsPage() {
           </Typography.Text>
         </div>
         <Space>
-          <Action icon={<ReloadOutlined />} run={refreshProject}>
+          <Action icon={<ReloadOutlined />} run={refreshPage}>
             刷新
           </Action>
           <ProjectExport />
@@ -119,20 +124,9 @@ export function JobsPage() {
       </div>
       <div className="stats-grid">
         {[
-          ["全部任务", jobs.length],
-          ["已完成", jobs.filter((j) => j.status === "done").length],
-          [
-            "进行中",
-            jobs.filter((j) =>
-              [
-                "queued",
-                "preparing",
-                "submitting",
-                "remote_running",
-                "downloading",
-              ].includes(j.status),
-            ).length,
-          ],
+          ["全部任务", result?.stats.all ?? "…"],
+          ["已完成", result?.stats.done ?? "…"],
+          ["进行中", result?.stats.active ?? "…"],
         ].map(([name, value]) => (
           <Card key={name}>
             <Typography.Text type="secondary">{name}</Typography.Text>
@@ -146,7 +140,7 @@ export function JobsPage() {
             placeholder="搜索任务"
             value={query}
             allowClear
-            onChange={(e) => { setQuery(e.target.value); setPage(1); }}
+            onChange={(e) => { setQuery(e.target.value); }}
           />
           <Select
             value={kind}
@@ -173,14 +167,8 @@ export function JobsPage() {
         <Action
           icon={<PauseCircleOutlined />}
           run={async () => {
-            for (const batch of new Set(
-              jobs
-                .filter((j) => j.status === "queued")
-                .map((j) => j.batchId)
-                .filter(Boolean),
-            ))
-              await api("batches/" + batch + "/pause", "POST", {});
-            await refreshProject();
+            await api(`projects/${projectId}/jobs/pause-queued`,"POST",{});
+            await refreshPage();
             message.success("已暂停尚未提交的任务");
           }}
         >
@@ -188,16 +176,15 @@ export function JobsPage() {
         </Action>
       </div>
       <div className="job-list" ref={listRef}>
-        {paging.items.map((original) => {
-          const j = latest(original),
-            failed = [
+        {result?.jobs.map((j) => {
+          const failed = [
               "failed",
               "auth_expired",
               "download_failed",
               "submit_unknown",
             ].includes(j.status);
           return (
-            <article className="job-card" key={original.id}>
+            <article className="job-card" key={j.id}>
               <div
                 className="job-thumb"
                 onClick={() => (j.image || j.video ? setPreview(j) : undefined)}
@@ -205,7 +192,7 @@ export function JobsPage() {
                 <Thumb url={j.image || j.video} video={!!j.video} />
               </div>
               <div className="job-body">
-                <strong>{j.title || original.title || "生成任务"}</strong>
+                <strong>{j.title || "生成任务"}</strong>
                 <p className="muted">
                   {j.model || "Seedance"} ·{" "}
                   {j.kind === "asset" ? "资产图片" : "分镜视频"}
@@ -228,7 +215,7 @@ export function JobsPage() {
                   {labels[j.status] || j.status}
                 </Tag>
                 <Space>
-                  {j.status==='queued'&&<Popconfirm title="取消此任务并退回预扣费用？" onConfirm={async()=>{await api('jobs/'+j.id+'/cancel','POST',{});await refreshProject();window.dispatchEvent(new Event('billing-changed'));}}><Button>取消任务</Button></Popconfirm>}
+                  {j.status==='queued'&&<Popconfirm title="取消此任务并退回预扣费用？" onConfirm={async()=>{await api('jobs/'+j.id+'/cancel','POST',{});await refreshPage();window.dispatchEvent(new Event('billing-changed'));}}><Button>取消任务</Button></Popconfirm>}
                   {failed && (
                     <Action
                       run={async () => {
@@ -266,9 +253,9 @@ export function JobsPage() {
           );
         })}
       </div>
-      {paging.total > 0 && (
+      {result && result.total > 0 && (
         <div className="list-pagination">
-          <Pagination current={paging.page} pageSize={pageSize} total={paging.total}
+          <Pagination current={result.page} pageSize={pageSize} total={result.total}
             showSizeChanger pageSizeOptions={[10, 20, 50, 100]} showQuickJumper
             showTotal={(total, range) => `第 ${range[0]}–${range[1]} 条，共 ${total} 条`}
             onChange={(nextPage, nextSize) => {
@@ -279,8 +266,10 @@ export function JobsPage() {
           />
         </div>
       )}
-      {!filtered.length && <Blank text="暂无任务" />}
-      {regenerate&&<Generation kind={regenerate.kind==='asset'?'image':'video'} sourceIds={[regenerate.sourceId]} retryJobId={regenerate.id} onClose={()=>setRegenerate(null)}/>}
+      {error && <Alert type="error" message={error} />}
+      {!result && !error && <Spin />}
+      {result?.total===0 && <Blank text="暂无任务" />}
+      {regenerate&&<Generation kind={regenerate.kind==='asset'?'image':'video'} sourceIds={[regenerate.sourceId]} retryJobId={regenerate.id} onClose={()=>{setRegenerate(null);void refreshPage();}}/>}
       <Modal
         title={preview?.title || "预览"}
         open={!!preview}

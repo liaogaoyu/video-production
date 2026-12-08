@@ -825,3 +825,28 @@ test("storyboard detail sends one episode and supports compressed project respon
     assert.equal(fallback.json().project.data.shots[0].episode,1);
   } finally {await ctx.close();}
 });
+
+test("queue header and job pages keep large project history out of list responses", async () => {
+  const ctx=await start();
+  try {
+    const {project}=ctx.services.repos.content.createProject({name:"分页"});
+    const db=ctx.services.db;
+    const insert=db.prepare("INSERT INTO jobs(id,project_id,source_id,batch_id,kind,status,provider,model,config_snapshot,input_snapshot,result_json,created_at,updated_at) VALUES(?,?,'shot','batch','video',?,'local','test','{}',?,?,?,?)");
+    for(let i=0;i<105;i++){
+      const stamp=String(i).padStart(3,"0");
+      insert.run("job-"+stamp,project.id,i===103?"succeeded":"queued",JSON.stringify({title:"标题"+stamp,prompt:"私有提示词".repeat(20)}),i===0?'{"resubmittedJobId":"job-103"}':'{}',stamp,stamp);
+    }
+    const base="/api/v1/projects/"+project.id;
+    const read=async suffix=>(await ctx.app.inject({url:base+suffix})).json();
+    const header=(await read("?view=queue-header")).project;
+    assert.equal(header.data.assets,undefined);
+    assert.deepEqual(header.data.jobs,[]);
+    const page=await read("/jobs?view=page&page=2");
+    assert.equal(page.page,2);assert.equal(page.total,104);assert.equal(page.jobs.length,20);
+    assert.equal(page.stats.all,105);
+    assert.equal(JSON.stringify(page).includes("私有提示词"),false);
+    const filtered=await read("/jobs?view=page&status=done&q=000&page=8");
+    assert.equal(filtered.page,1);assert.deepEqual(filtered.jobs.map(j=>j.id),["job-103"]);
+    assert.equal((await ctx.app.inject({url:base+"/jobs?view=page&pageSize=10000"})).statusCode,400);
+  } finally {await ctx.close();}
+});

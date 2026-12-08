@@ -19,27 +19,32 @@ export async function downloadExport(exportId: string) {
 }
 
 export function ProjectExport() {
-  const { project } = useWorkspace();
+  const { project, projects } = useWorkspace();
   const { message } = App.useApp();
   const [kind, setKind] = useState<"videos" | "jianying" | null>(null);
   const [busy, setBusy] = useState(false);
-  const shots = project?.data.shots || [];
-  const missing = shots.filter(
-    (shot) =>
-      !project?.data.jobs.some(
-        (job) => job.sourceId === shot.id && job.status === "done" && job.video,
-      ),
-  );
-  const completed = shots.length - missing.length;
+  const [summary,setSummary]=useState<{total:number;missingCount:number;missing:{episode:number;number:number;title:string}[]}>();
+  const total=summary?.total ?? projects.find(p=>p.id===project?.id)?.shotCount ?? 0;
+  const missing=summary?.missing || [];
+  const missingCount=summary?.missingCount ?? 0;
+  const completed=total-missingCount;
+  async function open(format:"jianying"|"videos") {
+    setBusy(true);
+    try {
+      setSummary(await api(`projects/${project!.id}/jobs?view=export-summary`));
+      setKind(format);
+    } catch(error) {message.error((error as Error).message);}
+    finally {setBusy(false);}
+  }
   const submit = async () => {
     setBusy(true);
     try {
       const result = await api(`projects/${project!.id}/exports`, "POST", {
         kind,
-        allowPartial: missing.length > 0,
+        allowPartial: missingCount > 0,
       });
       await downloadExport(result.exportId);
-      if (result.missing?.length && !missing.length)
+      if (result.missing?.length && !missingCount)
         message.warning(
           `${result.missing.length} 个分镜的视频文件不可用，请查看包内缺失清单`,
         );
@@ -55,19 +60,19 @@ export function ProjectExport() {
     <>
       <Dropdown
         trigger={["click"]}
-        disabled={busy || !shots.length}
+        disabled={busy || !total}
         menu={{
           items: [
             { key: "jianying", label: "导出剪映草稿包（试用）" },
             { key: "videos", label: "按分镜顺序导出视频 ZIP" },
           ],
-          onClick: ({ key }) => setKind(key as "videos" | "jianying"),
+          onClick: ({ key }) => void open(key as "videos" | "jianying"),
         }}
       >
         <Button
           icon={<DownloadOutlined />}
           loading={busy}
-          disabled={!shots.length}
+          disabled={!total}
         >
           导出全部分镜
         </Button>
@@ -91,25 +96,25 @@ export function ProjectExport() {
         okText={
           busy
             ? "打包中，请稍候"
-            : missing.length
+            : missingCount
               ? `仅导出已完成的 ${completed} 个分镜`
               : "导出并下载"
         }
       >
         <Typography.Paragraph>
-          当前项目共 {shots.length} 个分镜，可导出 {completed}{" "}
+          当前项目共 {total} 个分镜，可导出 {completed}{" "}
           个。按集数、镜头编号排列，每个分镜使用最新成功且已下载的视频。
         </Typography.Paragraph>
-        {!!missing.length && (
+        {!!missingCount && (
           <Alert
             type="warning"
             showIcon
-            title={`${missing.length} 个分镜尚无视频，不会进入导出时间线`}
+            title={`${missingCount} 个分镜尚无视频，不会进入导出时间线`}
             description={
               missing
                 .slice(0, 6)
                 .map((shot) => `${shot.episode}-${shot.number} ${shot.title}`)
-                .join("；") + (missing.length > 6 ? "……" : "")
+                .join("；") + (missingCount > 6 ? "……" : "")
             }
           />
         )}

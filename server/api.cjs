@@ -161,6 +161,11 @@ async function createHttpApp(services) {
     return revision;
   }
   app.get("/api/v1/projects/:id", async (request) => {
+    if(request.query.view==="queue-header") {
+      const row=repos.content.mustProject(request.params.id);
+      const referenceCount=services.db.prepare("SELECT count(*) n FROM project_references WHERE project_id=?").get(row.id).n;
+      return {project:{id:row.id,name:row.name,ratio:row.ratio,data:{settings:{ratio:row.ratio},jobs:[],referenceCount}}};
+    }
     const storyboard = request.query.view === "storyboard";
     const graph = storyboard ? repos.content.storyboardGraph(request.params.id,request.query.episode) : repos.content.graph(request.params.id);
     const jobsRevision = snapshotJobs(request.params.id);
@@ -231,6 +236,17 @@ async function createHttpApp(services) {
   });
   app.get("/api/v1/projects/:id/jobs", async (request) => {
     const projectId = request.params.id;
+    if (request.query.view === "page") {
+      const {rows,...info}=require("./job-page.cjs").jobPage(services.db,projectId,request.query);
+      return {...info,jobs:await shownJobs(rows)};
+    }
+    if (request.query.view === "export-summary") {
+      const missing=services.db.prepare(`SELECT s.episode,s.number,s.title FROM shots s WHERE s.project_id=? AND s.deleted_at IS NULL
+        AND s.id NOT IN (SELECT source_id FROM jobs WHERE project_id=? AND source_id IS NOT NULL AND kind IN ('shot','video') AND status='succeeded' AND media_id IS NOT NULL)
+        ORDER BY s.episode,s.number,s.id`).all(projectId,projectId);
+      const total=services.db.prepare("SELECT count(*) n FROM shots WHERE project_id=? AND deleted_at IS NULL").get(projectId).n;
+      return {total,missingCount:missing.length,missing:missing.slice(0,6)};
+    }
     if (request.query.view !== "changes") return {jobs:await shownJobs(repos.jobs.rawJobs(projectId))};
     const previous = jobSnapshots.get(request.query.since);
     const revision = snapshotJobs(projectId);
@@ -246,6 +262,12 @@ async function createHttpApp(services) {
   app.post("/api/v1/jobs/:id/retry", async (request, reply) => {
     reply.code(202);
     return { job: (await shownJobs([repos.jobs.retryJob(request.params.id, { confirm: Boolean(request.body?.confirm) })]))[0] };
+  });
+  app.post("/api/v1/projects/:id/jobs/pause-queued", async request => {
+    const batches=services.db.prepare("SELECT DISTINCT batch_id FROM jobs WHERE project_id=? AND status='queued' AND batch_id<>''").all(request.params.id);
+    let paused=0;
+    for (const batch of batches) paused+=repos.jobs.pauseBatch(batch.batch_id).paused;
+    return {paused};
   });
   app.post("/api/v1/batches/:id/pause", async (request) => repos.jobs.pauseBatch(request.params.id));
 
@@ -543,7 +565,7 @@ async function createHttpApp(services) {
   // Compress the final tenant-filtered JSON on both direct and proxied deployments.
   const gzip = require("node:util").promisify(require("node:zlib").gzip);
   app.addHook("onSend",async (request,reply,payload)=>{
-    if (request.method!=="GET" || request.routeOptions.url!=="/api/v1/projects/:id" ||
+    if (request.method!=="GET" || !["/api/v1/projects/:id","/api/v1/projects/:id/jobs"].includes(request.routeOptions.url) ||
         typeof payload!=="string" || payload.length<2048 || reply.statusCode!==200) return payload;
     reply.header("Vary","Accept-Encoding");
     const encodings=String(request.headers["accept-encoding"]||"").toLowerCase().split(",");

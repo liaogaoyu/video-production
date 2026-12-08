@@ -77,6 +77,7 @@ export interface Project {
   scriptText: string;
   runningJobs: number;
   data: {
+    referenceCount?: number;
     settings: { ratio: string };
     episodes: Episode[];
     projectReferences?: { id: string; mediaId: string; url: string }[];
