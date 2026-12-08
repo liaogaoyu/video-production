@@ -1,11 +1,13 @@
 import { money, billingSource } from "./money";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { paginateItems } from "./pagination.mjs";
 import {
   App,
   Button,
   Card,
   Input,
   Modal,
+  Pagination,
   Popconfirm,
   Select,
   Space,
@@ -28,6 +30,8 @@ export function JobsPage() {
     jobs = project!.data.jobs,
     [kind, setKind] = useState("all"),
     [status, setStatus] = useState("all"),
+    [page, setPage] = useState(1),
+    [pageSize, setPageSize] = useState(20),
     [query, setQuery] = useState(""),
     [preview, setPreview] = useState<Job | null>(null),
     [exporting, setExporting] = useState(false),
@@ -56,6 +60,11 @@ export function JobsPage() {
         (!query || j.title.includes(query)),
     )
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const paging = paginateItems(filtered, page, pageSize);
+  const listRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (page !== paging.page) setPage(paging.page);
+  }, [page, paging.page]);
   const retry = async (j: Job) => {
     if(user&&j.status==='submit_unknown'){message.warning('原提交结果尚未确认，请联系管理员核对，暂不重新生成');return;}
     if(user&&j.status!=='download_failed'){setRegenerate(j);return;}
@@ -137,11 +146,11 @@ export function JobsPage() {
             placeholder="搜索任务"
             value={query}
             allowClear
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => { setQuery(e.target.value); setPage(1); }}
           />
           <Select
             value={kind}
-            onChange={setKind}
+            onChange={(value) => { setKind(value); setPage(1); }}
             options={[
               { value: "all", label: "全部类型" },
               { value: "asset", label: "资产图片" },
@@ -150,7 +159,7 @@ export function JobsPage() {
           />
           <Select
             value={status}
-            onChange={setStatus}
+            onChange={(value) => { setStatus(value); setPage(1); }}
             style={{ width: 160 }}
             options={[
               { value: "all", label: "全部状态" },
@@ -178,8 +187,8 @@ export function JobsPage() {
           暂停待提交任务
         </Action>
       </div>
-      <div className="job-list">
-        {filtered.map((original) => {
+      <div className="job-list" ref={listRef}>
+        {paging.items.map((original) => {
           const j = latest(original),
             failed = [
               "failed",
@@ -257,6 +266,19 @@ export function JobsPage() {
           );
         })}
       </div>
+      {paging.total > 0 && (
+        <div className="list-pagination">
+          <Pagination current={paging.page} pageSize={pageSize} total={paging.total}
+            showSizeChanger pageSizeOptions={[10, 20, 50, 100]} showQuickJumper
+            showTotal={(total, range) => `第 ${range[0]}–${range[1]} 条，共 ${total} 条`}
+            onChange={(nextPage, nextSize) => {
+              setPage(nextSize === pageSize ? nextPage : 1);
+              setPageSize(nextSize);
+              listRef.current?.scrollIntoView({ block: "start" });
+            }}
+          />
+        </div>
+      )}
       {!filtered.length && <Blank text="暂无任务" />}
       {regenerate&&<Generation kind={regenerate.kind==='asset'?'image':'video'} sourceIds={[regenerate.sourceId]} retryJobId={regenerate.id} onClose={()=>setRegenerate(null)}/>}
       <Modal
