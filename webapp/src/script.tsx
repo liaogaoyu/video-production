@@ -1,3 +1,4 @@
+import { instructionProject } from "./asset-reads";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { EpisodeFinalVideo } from "./episode-final-video";
 import {
@@ -120,7 +121,7 @@ export function ScriptPage() {
 
   const saveSynopsis = async () => {
     try {
-      await api(`projects/${project!.id}`, "PATCH", {
+      await api(`projects/${project!.id}?view=summary`, "PATCH", {
         synopsis,
         revision: project!.revision,
       });
@@ -194,10 +195,11 @@ export function ScriptPage() {
     const scriptBody = [synopsis && `【整剧梗概】\n${synopsis}`, current && `【${episodeLabel(current)}】\n${body}`]
       .filter(Boolean)
       .join("\n\n");
+    const source = await instructionProject(project!.id,current?.id || "");
     const text =
       kind === "shots"
-        ? buildShotInstructions(storyboardSkill, project, scriptBody)
-        : buildAssetInstructions(assetSkill, project, scriptBody);
+        ? buildShotInstructions(storyboardSkill, source, scriptBody)
+        : buildAssetInstructions(assetSkill, source, scriptBody);
     await copy(text, anchor);
     message.success("已复制，可粘贴到 Codex");
   };

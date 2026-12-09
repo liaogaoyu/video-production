@@ -802,6 +802,7 @@ export function ShotsPage() {
                 </div>
                 <PromptMentions
                   key={selected.id}
+                  projectId={project!.id}
                   assets={assets}
                   value={draft.prompt}
                   onChange={(prompt) =>

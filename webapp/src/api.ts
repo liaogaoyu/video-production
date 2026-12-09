@@ -6,6 +6,7 @@ export function api<T = any>(
   key?: string,
   timeoutMs = method === "GET" ? 20000 : 180000,
 ): Promise<T> {
+  if (method==="GET" && /^projects\/[^/?]+$/.test(url)) throw Error("请指定当前页面需要的项目数据");
   const path = "/api/v1/" + url;
   if (method === "GET" && pending.has(path)) return pending.get(path)!;
   const run = (async () => {

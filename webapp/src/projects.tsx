@@ -136,7 +136,7 @@ export function ProjectsPage() {
             setBusy(true);
             try {
               const result = await api(
-                "projects" + (editing ? "/" + editing.id : ""),
+                "projects" + (editing ? "/" + editing.id+"?view=summary" : ""),
                 editing ? "PATCH" : "POST",
                 { ...v, ...(editing ? { revision: editing.revision } : {}) },
               );

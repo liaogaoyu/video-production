@@ -61,7 +61,7 @@ function createContentRepository(db, { media, record }) {
       .all(projectId,episode.id,episode.number) : [];
     const ids = JSON.stringify(shots.map(s=>s.id));
     const shotRefs = db.prepare("SELECT * FROM shot_references WHERE shot_id IN (SELECT value FROM json_each(?)) ORDER BY position").all(ids);
-    const assets = db.prepare("SELECT id,name,type,external_key,locked_version_id,created_at FROM assets WHERE project_id=? AND deleted_at IS NULL ORDER BY created_at DESC,id").all(projectId);
+    const assets = db.prepare("SELECT id,name,type,external_key,locked_version_id,created_at FROM assets WHERE project_id=? AND deleted_at IS NULL AND id IN (SELECT asset_id FROM shot_references WHERE shot_id IN (SELECT value FROM json_each(?))) ORDER BY created_at DESC,id").all(projectId,ids);
     const versions = db.prepare(`SELECT v.id,v.asset_id,v.media_id FROM asset_versions v JOIN assets a ON a.selected_version_id=v.id
       WHERE a.project_id=? AND a.id IN (SELECT asset_id FROM shot_references WHERE shot_id IN (SELECT value FROM json_each(?)))`).all(projectId,ids);
     const jobs = db.prepare("SELECT * FROM jobs WHERE project_id=? AND source_id IN (SELECT value FROM json_each(?)) ORDER BY created_at,id").all(projectId,ids);
@@ -137,7 +137,7 @@ function createContentRepository(db, { media, record }) {
     return graph(id);
   }
 
-  function updateProject(id, patch) {
+  function updateProject(id, patch, compact = false) {
     const current = mustProject(id);
     if (Number(patch.revision) !== current.revision) conflict();
     const ratio = patch.ratio === undefined ? current.ratio : patch.ratio;
@@ -161,7 +161,7 @@ function createContentRepository(db, { media, record }) {
       if(patch.assetCommonPrompt!==undefined)db.prepare('UPDATE projects SET asset_common_prompt=? WHERE id=?').run(text(patch.assetCommonPrompt,'公共提示词',10000),current.id);
       record("project.updated", { projectId: current.id });
     });
-    return graph(current.id);
+    return compact ? {id,revision:current.revision+1} : graph(current.id);
   }
 
   function deleteProject(id) {

@@ -9,7 +9,7 @@ export function AssetImageExport() {
   const { project } = useWorkspace();
   const { message } = App.useApp();
   const [busy, setBusy] = useState(false);
-  const available = project!.data.assets.some(asset => asset.versions.length > 0);
+  const available = project!.data.assetCounts?.some(row=>row.ready>0 && row.type!=="音色");
   const run = async (allVersions: boolean) => {
     if (busy) return;
     setBusy(true);

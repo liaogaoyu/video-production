@@ -118,7 +118,8 @@ function Workspace({
   const selected = projects.find(p => p.id === where.project);
   const detailId = ["projects","wallet","settings","admin"].includes(where.page) ? "" : where.project;
   const storyboard = where.page === "shots";
-  const detailUrl = detailId && ("projects/"+detailId+(storyboard ? "?view=storyboard&episode="+encodeURIComponent(where.episode||"") : where.page==="jobs" ? "?view=queue-header" : ""));
+  const view = ({shots:"storyboard",jobs:"queue-header",assets:"asset-header",script:"script",batch:"queue-header"} as Record<string,string>)[where.page];
+  const detailUrl = detailId && view ? "projects/"+detailId+"?view="+view+((storyboard || view==="script") ? "&episode="+encodeURIComponent(where.episode) : "") : "";
   const loadedUrl = useRef("");
   const currentUrl = useRef(detailUrl);
   currentUrl.current = detailUrl;
@@ -158,7 +159,7 @@ function Workspace({
       go(where.page, projects[0].id);
   }, [loading, where, projects, go]);
   useEffect(() => {
-    if (!project || where.page==="jobs") return;
+    if (!project || !storyboard) return;
     let alive = true;
     const poll = async () => {
       if (refreshBusy.current || document.hidden) return;

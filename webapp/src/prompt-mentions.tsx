@@ -1,3 +1,4 @@
+import { api } from "./api";
 import { memo, useEffect, useRef } from "react";
 import { EditorContent, useEditor } from "@tiptap/react";
 import Document from "@tiptap/extension-document";
@@ -13,6 +14,7 @@ import { promptDocument } from "./prompt-tokens.mjs";
 type AssetOption = { id: string; name: string };
 type Props = {
   assets: AssetOption[];
+  projectId?: string;
   value?: string;
   onChange?: (value: string) => void;
   onBlur?: () => void;
@@ -25,6 +27,7 @@ type Item = { id: string; label: string };
 
 type EditorBag = {
   assets: AssetOption[];
+  projectId?: string;
   onChange?: (value: string) => void;
   onBlur?: () => void;
   editor: ReturnType<typeof useEditor> | null;
@@ -66,12 +69,17 @@ function createExtensions(getBag: () => EditorBag) {
       suggestion: {
         allowedPrefixes: null,
         allowSpaces: true,
-        items: ({ query }) =>
-          getBag()
-            .assets.filter((asset) =>
-              asset.name.toLowerCase().includes(query.toLowerCase()),
-            )
-            .map((asset) => ({ id: asset.id, label: asset.name })),
+        items: async ({query}) => {
+          const bag=getBag();
+          if (bag.projectId) {
+            try {
+              const params=new URLSearchParams({fields:"mention",q:query,pageSize:"30"});
+              const {items}=await api<{items:AssetOption[]}>(`projects/${bag.projectId}/asset-page?${params}`);
+              return items.map(a=>({id:a.id,label:a.name}));
+            } catch { /* Keep episode references available while offline. */ }
+          }
+          return bag.assets.filter(a=>a.name.toLowerCase().includes(query.toLowerCase())).slice(0,30).map(a=>({id:a.id,label:a.name}));
+        },
         render: () => {
           let active = 0;
           let state: SuggestionProps<Item>;
@@ -189,6 +197,7 @@ function PromptMentionsView({ assets, value = "", ...props }: Props) {
     onBlur: props.onBlur,
     editor: null,
   });
+  bag.current.projectId=props.projectId;
   bag.current.assets = assets;
   bag.current.onChange = props.onChange;
   bag.current.onBlur = props.onBlur;
@@ -282,7 +291,7 @@ function sameAssets(a: AssetOption[], b: AssetOption[]) {
 
 export const PromptMentions = memo(PromptMentionsView, (prev, next) => {
   return (
-    prev.value === next.value &&
+    prev.projectId === next.projectId && prev.value === next.value &&
     sameAssets(prev.assets, next.assets) &&
     prev.id === next.id &&
     prev["aria-describedby"] === next["aria-describedby"] &&

@@ -850,3 +850,30 @@ test("queue header and job pages keep large project history out of list response
     assert.equal((await ctx.app.inject({url:base+"/jobs?view=page&pageSize=10000"})).statusCode,400);
   } finally {await ctx.close();}
 });
+
+test("workspace reads bound asset pages and isolate project and episode bodies", async()=>{
+  const ctx=await start();
+  try {
+    const c=ctx.services.repos.content;
+    const {project}=c.createProject({name:"分区读取"});
+    const other=c.createProject({name:"另一个项目"}).project;
+    for(let i=0;i<30;i++) c.createAsset({projectId:project.id,name:"厨房"+i,type:"scene",prompt:"无人的木色厨房".repeat(60)});
+    const ready=c.createAsset({projectId:project.id,name:"厨房成品",type:"scene",prompt:"无人的木色厨房"});
+    const version=await c.addVersion(ready.id,{bytes:PNG,source:"upload"});
+    c.setLockedVersion(ready.id,version.id);
+    c.createShot({projectId:project.id,episode:1,number:1,title:"镜头",prompt:"@厨房成品 推门",duration:10});
+    c.createShot({projectId:project.id,episode:2,number:1,title:"镜头2",prompt:"空镜",duration:10});
+    const base="/api/v1/projects/"+project.id;
+    const read=async(url,body)=>{const r=await ctx.app.inject({url,method:body?"POST":"GET",payload:body});assert.equal(r.statusCode,200,r.body);return r.json();};
+    const first=await read(base+"/asset-page?pageSize=12"),second=await read(base+"/asset-page?pageSize=12&page=2");
+    assert.equal(first.total,31);assert.equal(first.items.length,12);assert.ok(second.items.every(a=>!first.items.some(b=>b.id===a.id)));
+    assert.ok(first.items.every(a=>!a.versions && !a.prompt));assert.deepEqual(await read(base+"/asset-page?pageSize=12&since="+first.revision),{revision:first.revision});
+    assert.equal((await read(base+"/asset-detail/"+ready.id)).asset.versions.length,1);
+    assert.equal((await read(base+"/asset-lookup",{ids:[ready.id]})).assets.length,1);
+    assert.equal((await read(base+"/asset-candidates",{name:"厨房",type:"场景"})).assets[0].id,ready.id);
+    assert.deepEqual((await read("/api/v1/projects/"+other.id+"/asset-lookup",{ids:[ready.id]})).assets,[]);
+    assert.deepEqual((await read(base+"?view=storyboard")).project.data.assets.map(a=>a.id),[ready.id]);
+    assert.deepEqual((await read(base+"?view=asset-header")).project.data.assets,[]);
+    assert.equal((await read(base+"?view=episode-index")).project.data.episodes.length,2);
+  } finally { await ctx.close(); }
+});

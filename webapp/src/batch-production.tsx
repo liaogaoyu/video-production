@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, App, Button, Card, Checkbox, Collapse, Input, Pagination, Space, Tag, Typography } from "antd";
 import { api, copy, id } from "./api";
 import { useWorkspace } from "./context";
@@ -6,6 +6,8 @@ import { EpisodeFinalVideo } from "./episode-final-video";
 import { downloadExport } from "./project-export";
 import { Replication } from "./replication";
 import { paginateItems } from "./pagination.mjs";
+
+import type { Project } from "./types";
 
 const BATCH_EPISODE_PAGE_SIZE = 20;
 
@@ -30,9 +32,24 @@ type ImportResult = {
 type QueueTask = { shot_id: string; state: string };
 
 export default function BatchProductionPage() {
-  const { project, go, user, refreshProject } = useWorkspace();
+  const {project} = useWorkspace();
+  return <Space orientation="vertical" size={16} style={{width:"100%"}}>
+    <Typography.Title level={2}>视频号生产台</Typography.Title>
+    <Replication projectId={project!.id}/>
+    <Collapse destroyOnHidden items={[{key:"legacy",label:"分镜导入、豆包队列与成片工具",children:<BatchTools projectId={project!.id}/>}]} />
+  </Space>;
+}
+
+function BatchTools({projectId}:{projectId:string}) {
+  const {go,user}=useWorkspace();
+  const [project,setProject]=useState<Project>();
+  const refreshProject=useCallback(async()=>{
+    const result=await api<{project:Project}>(`projects/${projectId}?view=batch`);
+    setProject(result.project);
+  },[projectId]);
+  useEffect(()=>{refreshProject().catch(e=>setError(e.message));},[refreshProject]);
   const { message } = App.useApp();
-  const projectId = project!.id;
+
   const [source, setSource] = useState("");
   const [preview, setPreview] = useState<ImportResult>();
   const [selected, setSelected] = useState<string[]>([]);
@@ -51,7 +68,7 @@ export default function BatchProductionPage() {
     if (!admin) return;
     let live = true;
     let polling = false;
-    let finished = "";
+    let finished: string | undefined;
     async function poll() {
       if (polling || document.hidden) return;
       polling = true;
@@ -65,10 +82,10 @@ export default function BatchProductionPage() {
         setOnline(queue.worker.online);
         setQuota(queue.quota?.available);
         const next = queue.recent.filter(task => task.state === "succeeded").map(task => task.id).sort().join(",");
-        if (next !== finished) {
+        if (finished !== undefined && next !== finished) {
           await refreshProject();
-          finished = next;
         }
+        finished = next;
       } catch {
         if (live) { setOnline(undefined); setQuota(undefined); }
       } finally { polling = false; }
@@ -110,10 +127,9 @@ export default function BatchProductionPage() {
     });
   }
 
-  const rows = project!.data.episodes.map(episode => {
+  const rows = (project?.data.episodes || []).map(episode => {
     const shots = project!.data.shots.filter(shot => shot.episodeId === episode.id);
-    const complete = shots.filter(shot => project!.data.jobs.some(job =>
-      job.sourceId === shot.id && job.status === "done" && job.video));
+    const complete = shots.filter(shot => shot.complete);
     const waiting = shots.filter(shot => {
       const task = tasks.find(item => item.shot_id === shot.id);
       return task && !["succeeded", "failed", "cancelled"].includes(task.state);
@@ -140,10 +156,7 @@ export default function BatchProductionPage() {
     });
   }
 
-  return <Space orientation="vertical" size={16} style={{ width: "100%" }}>
-    <Typography.Title level={2}>视频号生产台</Typography.Title>
-    <Replication projectId={projectId} />
-    <Collapse items={[{ key: "legacy", label: "分镜导入、豆包队列与成片工具", children: <>
+  return <>
     <Card title="导入多集分镜">
       <Space orientation="vertical" style={{ width: "100%" }}>
         <Space wrap>
@@ -207,8 +220,7 @@ export default function BatchProductionPage() {
       )}
       {rows.length === 0 && <Typography.Text type="secondary">导入分镜后，分集会出现在这里。</Typography.Text>}
     </Card>
-    </> }]} />
-  </Space>;
+  </>;
 }
 
 

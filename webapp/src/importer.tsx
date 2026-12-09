@@ -1,3 +1,4 @@
+import { instructionProject } from "./asset-reads";
 import { useState } from "react";
 import { App, Alert, Button, Input, Modal, Space, Table, Upload } from "antd";
 import { CopyOutlined, FolderOpenOutlined } from "@ant-design/icons";
@@ -115,7 +116,7 @@ export function Importer({
             setCopying(true);
             setCopied(false);
             try {
-              const source = kind === "shots" ? (await api<{project: NonNullable<typeof project>}>("projects/"+project!.id)).project : project;
+              const source = await instructionProject(project!.id,episodeId || "");
               await copy(
                 kind === "shots"
                   ? buildShotInstructions(storyboardSkill, source, scriptBody(source))

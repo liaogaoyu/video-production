@@ -31,7 +31,7 @@ export function ProjectStyle() {
             setBusy(true);
             setError("");
             try {
-              await api("projects/" + project!.id, "PATCH", {
+              await api("projects/" + project!.id+"?view=summary", "PATCH", {
                 revision: project!.revision,
                 assetCommonPrompt: value,
               });

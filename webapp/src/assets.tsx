@@ -20,7 +20,7 @@ import {
   Typography,
   Upload,
 } from "antd";
-import { paginateItems } from "./pagination.mjs";
+import { readAssetPages, type AssetPage } from "./asset-reads";
 import {
   PlusOutlined,
   ImportOutlined,
@@ -47,7 +47,8 @@ function VoicePreview({ url }: { url?: string }) {
 
 export function AssetsPage() {
   const { project, refreshProject } = useWorkspace(),
-    assets = project!.data.assets,
+    [asset, setAsset] = useState<Asset>(),
+    [assetPaging,setListing] = useState<AssetPage>({items:[],page:1,pageSize:24,total:0,totalPages:1}),
     [query, setQuery] = useState(""),
     [type, setType] = useState("all"),
     [status, setStatus] = useState("all"),
@@ -66,10 +67,48 @@ export function AssetsPage() {
     [pageSize, setPageSize] = useState(24),
     gridTopRef = useRef<HTMLDivElement>(null),
     { message, modal } = App.useApp();
-  const asset = assets.find((a) => a.id === editor);
+  const counts = project!.data.assetCounts || [];
+  const assetCount = counts.reduce((sum,r)=>sum+r.total,0);
+  const pagedAssets = assetPaging.items;
+  const known = useRef(new Map<string,Asset>());
+  const readDetail = (id:string)=>api<{asset:Asset}>(`projects/${project!.id}/asset-detail/${id}`);
+  useEffect(()=>{
+    let live=true;
+    if (editor && drawerOpen) readDetail(editor).then(r=>{if(live)setAsset(r.asset);}).catch(e=>{if(live)message.error(e.message);});
+    return ()=>{live=false;};
+  },[editor,drawerOpen,project]);
+  useEffect(()=>{
+    let live=true, busy=false, revision="";
+    const params = new URLSearchParams({q:query,type,status,page:String(page),pageSize:String(pageSize)});
+    const load=async()=>{
+      if(busy || !live || document.hidden)return;
+      busy=true;
+      try {
+        params.set("since",revision);
+        const result=await api<AssetPage>(`projects/${project!.id}/asset-page?${params}`);
+        if(!live || !result.items)return;
+        revision=result.revision || "";
+        for(const a of result.items)known.current.set(a.id,a);
+        setListing(result);
+        if(result.page!==page)setPage(result.page);
+      } catch(e){if(live)message.error((e as Error).message);} finally {busy=false;}
+    };
+    const initial=setTimeout(load,100), timer=setInterval(load,30000);
+    document.addEventListener("visibilitychange",load);
+    return ()=>{live=false;clearTimeout(initial);clearInterval(timer);document.removeEventListener("visibilitychange",load);};
+  },[project,page,pageSize,type,status,query]);
+  async function selectFiltered(missing:boolean) {
+    try {
+      const rows=await readAssetPages(project!.id,new URLSearchParams({q:query,type,status,missing:missing?"1":"0",fields:"selection"}));
+      for(const a of rows) known.current.set(a.id,a);
+      setSelected(ids=>[...new Set([...(missing?[]:ids),...rows.map(a=>a.id)])]);
+    } catch(e){message.error((e as Error).message);}
+  }
   const isVoice = asset ? asset.type === "音色" : creationMode === "voice";
-  const selectedImages = selected.filter((id) => assets.some((a) => a.id === id && a.type !== "音色"));
-  const edit = (a?: Asset, mode: "generate" | "upload" | "voice" = "generate") => {
+  const selectedImages = selected.filter((id) => known.current.has(id) && known.current.get(id)?.type !== "音色");
+  const edit = async (a?: Asset, mode: "generate" | "upload" | "voice" = "generate") => {
+    try { if(a) a=(await readDetail(a.id)).asset; } catch(e){message.error((e as Error).message);return;}
+    setAsset(a);
     setCreationMode(mode);
     setLocalFile(null);
     setPendingReferences([]);
@@ -79,24 +118,9 @@ export function AssetsPage() {
       a || { name: "", type: mode === "voice" ? "音色" : "角色", description: "", prompt: "" },
     );
   };
-  const filtered = assets.filter(
-    (a) =>
-      (type === "all" || a.type === type) &&
-      (!query || a.name.includes(query) || a.description.includes(query)) &&
-      (status === "all" ||
-        (status === "missing" && !(a.image || a.audio)) ||
-        (status === "locked" && a.locked) ||
-        (status === "unfixed" && (a.image || a.audio) && !a.locked)),
-  );
-  const assetPaging = paginateItems(filtered, page, pageSize);
-  const pagedAssets = assetPaging.items;
   const pagedIds = pagedAssets.map((a) => a.id);
   const allPageSelected = pagedAssets.length > 0 && pagedIds.every((id) => selected.includes(id));
   const somePageSelected = pagedIds.some((id) => selected.includes(id)) && !allPageSelected;
-  const allFilteredSelected = filtered.length > 0 && filtered.every((a) => selected.includes(a.id));
-  useEffect(() => {
-    if (page !== assetPaging.page) setPage(assetPaging.page);
-  }, [page, assetPaging.page]);
   const lock = async (a: Asset, value: boolean) => {
     if (value && !a.selectedVersionId) throw Error("请先上传或生成素材");
     await api(`assets/${a.id}/locked-version`, "PUT", {
@@ -144,7 +168,7 @@ export function AssetsPage() {
         <div>
           <h1>资产库</h1>
           <Typography.Text type="secondary">
-            {assets.length} 个资产 · {assets.filter((a) => a.locked).length}{" "}
+            {assetCount} 个资产 · {counts.reduce((sum,r)=>sum+r.locked,0)}{" "}
             个已固定
           </Typography.Text>
         </div>
@@ -160,7 +184,7 @@ export function AssetsPage() {
         <div className="asset-toolbar-row">
           <Segmented aria-label="资产分类" value={type} onChange={(v) => { setType(String(v)); setPage(1); }}
             options={["all", "角色", "场景", "道具", "音色"].map((v) => ({value: v,
-              label: `${v === "all" ? "全部" : v} ${v === "all" ? assets.length : assets.filter((a) => a.type === v).length}`,
+              label: `${v === "all" ? "全部" : v} ${v === "all" ? assetCount : counts.find(r=>r.type===v)?.total || 0}`,
             }))} />
           <Space wrap>
             <AssetImageExport />
@@ -179,8 +203,8 @@ export function AssetsPage() {
               {value: "unfixed", label: "待固定"}, {value: "locked", label: "已固定"},
             ]} />
           <Typography.Text type="secondary" className="asset-results-count">
-            {filtered.length
-              ? `共 ${filtered.length} 个资产 · 第 ${assetPaging.page}/${assetPaging.totalPages} 页`
+            {assetPaging.total
+              ? `共 ${assetPaging.total} 个资产 · 第 ${assetPaging.page}/${assetPaging.totalPages} 页`
               : "显示 0 个资产"}
           </Typography.Text>
         </div>
@@ -195,13 +219,13 @@ export function AssetsPage() {
               {assetPaging.totalPages > 1 ? "全选本页" : "全选当前结果"}
             </Checkbox>
             {assetPaging.totalPages > 1 && (
-              <Button type="link" size="small" disabled={allFilteredSelected}
-                onClick={() => setSelected((ids) => [...new Set([...ids, ...filtered.map((a) => a.id)])])}>
-                全选筛选结果 ({filtered.length})
+              <Button type="link" size="small"
+                onClick={() => void selectFiltered(false)}>
+                全选筛选结果 ({assetPaging.total})
               </Button>
             )}
-            <Button type="link" size="small" disabled={!filtered.some((a) => a.type !== "音色" && !a.image)}
-              onClick={() => setSelected(filtered.filter((a) => a.type !== "音色" && !a.image).map((a) => a.id))}>选择待生成</Button>
+            <Button type="link" size="small" disabled={!assetPaging.total}
+              onClick={() => void selectFiltered(true)}>选择待生成</Button>
             {selected.length > 0 && <>
               <span className="asset-selection-count">已选 {selected.length} 项</span>
               <Button type="text" size="small" onClick={() => setSelected([])}>取消选择</Button>
@@ -210,7 +234,7 @@ export function AssetsPage() {
           <Space wrap>
             {selected.length > 0 && <>
               <Action icon={<LockOutlined />} run={async () => {
-                const targets = assets.filter((a) => selected.includes(a.id));
+                const targets = selected.map(id=>known.current.get(id)!);
                 if (targets.some((a) => !a.selectedVersionId)) throw Error("所选资产中有未上传或生成素材的资产");
                 for (const a of targets) await lock(a, true);
                 await refreshProject();
@@ -302,7 +326,7 @@ export function AssetsPage() {
           </Card>
         ))}
       </div>
-      {filtered.length > 0 && (
+      {assetPaging.total > 0 && (
         <div className="list-pagination">
           <Pagination
             current={assetPaging.page}
@@ -324,10 +348,10 @@ export function AssetsPage() {
           />
         </div>
       )}
-      {!filtered.length && (
+      {!assetPaging.total && (
         <Blank
           text={
-            assets.length
+            assetCount
               ? "没有符合条件的资产"
               : "暂无资产，导入清单或新建资产"
           }

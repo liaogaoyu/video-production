@@ -25,6 +25,7 @@ export interface Episode {
   revision: number;
 }
 export interface Shot {
+  complete?: boolean;
   id: string;
   title: string;
   prompt: string;
@@ -77,6 +78,7 @@ export interface Project {
   scriptText: string;
   runningJobs: number;
   data: {
+    assetCounts?: {type:string; total:number; locked:number; ready:number}[];
     referenceCount?: number;
     settings: { ratio: string };
     episodes: Episode[];

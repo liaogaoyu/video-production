@@ -160,7 +160,19 @@ async function createHttpApp(services) {
     }
     return revision;
   }
+  const reads = require("./workspace-reads.cjs").workspaceReads({db:services.db,repos,hrefFor});
+  app.get("/api/v1/projects/:id/asset-page", r=>reads.assetPage(r.params.id,r.query));
+  app.get("/api/v1/projects/:id/asset-detail/:asset", r=>reads.asset(r.params.id,r.params.asset));
+  app.post("/api/v1/projects/:id/asset-lookup", r=>reads.workerAssets(r.params.id,r.body||{}));
+  app.post("/api/v1/projects/:id/asset-candidates", r=>reads.candidates(r.params.id,r.body||{}));
+  app.post("/api/v1/projects/:id/source-jobs", async r=>{
+    repos.content.mustProject(r.params.id);
+    const ids=Array.isArray(r.body?.ids)?r.body.ids.slice(0,256):[];
+    const rows=services.db.prepare("SELECT * FROM jobs WHERE project_id=? AND source_id IN (SELECT value FROM json_each(?)) ORDER BY created_at,id").all(r.params.id,JSON.stringify(ids));
+    return {jobs:rows.map(row=>presentJob(row))};
+  });
   app.get("/api/v1/projects/:id", async (request) => {
+    if (["asset-header","script","batch","episode-index"].includes(request.query.view)) return reads.view(request.params.id,request.query);
     if(request.query.view==="queue-header") {
       const row=repos.content.mustProject(request.params.id);
       const referenceCount=services.db.prepare("SELECT count(*) n FROM project_references WHERE project_id=?").get(row.id).n;
@@ -180,7 +192,11 @@ async function createHttpApp(services) {
     delete project.synopsis;
     return {project,jobsRevision};
   });
-  app.patch("/api/v1/projects/:id", async (request) => ({ project: await shownProject(repos.content.updateProject(request.params.id, request.body || {})) }));
+  app.patch("/api/v1/projects/:id", async request => {
+    const compact=request.query.view==="summary";
+    const result=repos.content.updateProject(request.params.id,request.body||{},compact);
+    return {project:compact ? result : await shownProject(result)};
+  });
   app.delete("/api/v1/projects/:id", async (request) => repos.content.deleteProject(request.params.id));
 
   app.post("/api/v1/projects/:id/references", async (request, reply) => {
