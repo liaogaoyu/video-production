@@ -11,7 +11,7 @@ function backoff(attempt) {
 }
 
 function createScheduler({ repos, providers, owner = "worker", db, media, imageConcurrency = 3, timers = { setInterval, clearInterval } }) {
-  const imageLimit = Math.max(1, Math.min(10, Math.floor(Number(imageConcurrency)) || 3));
+  const imageLimit = Math.max(1, Math.min(20, Math.floor(Number(imageConcurrency)) || 3));
   const images = new Map();
   function settle(job, result) {
     if (result.accounting) job = repos.jobs.commitJob(job, {

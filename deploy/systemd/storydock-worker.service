@@ -8,6 +8,7 @@ User=storydock
 Group=storydock
 SupplementaryGroups=docker
 WorkingDirectory=/opt/storydock
+Environment=STORYDOCK_IMAGE_CONCURRENCY=20
 Environment=STORYDOCK_ROOT=/srv/storydock
 Environment=STORYDOCK_MASTER_KEY=/etc/storydock/master-key
 Environment=STORYDOCK_RUNTIME_DIR=/run/storydock
