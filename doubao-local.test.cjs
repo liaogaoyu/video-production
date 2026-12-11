@@ -1198,11 +1198,14 @@ test('desktop account trigger supports Windows shortcuts and a unique nested ava
 });
 
 test('confirmed enterprise failure closes daily quota and retries the frozen shot exactly once',t=>{
-  const {queue,shot}=setup(t);
+  const {queue,shot,services}=setup(t);
   const pool=[{label:'飞书用户 A的组织',quotaKey:'business'},accounts[0]];
   const task=queue.enqueue(shot.id,'enterprise-test');
   queue.claim('mac',pool);
   for(const state of ['prepared','submitting','running']) queue.update(task.id,'mac',state);
+  // An organization task already accepted before the permanent policy can still finish.
+  services.db.prepare('UPDATE doubao_local_tasks SET account_label=?,quota_key=? WHERE id=?')
+    .run(pool[0].label,pool[0].quotaKey,task.id);
   const fail=()=>queue.update(task.id,'mac','failed','豆包当前任务节点明确显示视频生成失败');
   fail(); fail();
   assert.equal(queue.overview().waiting.length,1);
@@ -1243,4 +1246,49 @@ test('compact queue keeps global counts and quota while limiting tasks to the re
   assert.deepEqual(summary.waiting,[]);
   assert.deepEqual(summary.quota,queue.overview().quota);
   assert.equal(summary.account_reports,undefined);
+});
+
+test('organization and Feishu profiles stay unavailable across devices, midnight and fresh reports',t=>{
+  t.mock.timers.enable({apis:['Date'],now:new Date('2026-12-11T15:59:00Z')});
+  const {queue,shot,services}=setup(t);
+  const restricted=['甲 浩博信息','乙 部门','某某 飞书个人版','飞书用户2617HS','用户158118 用户158118的组织','乙 部门 免费体验']
+    .map((label,i)=>({label,quotaKey:'org-'+i}));
+  queue.claim('win',restricted);
+  const checkBlocked=q=>{
+    const overview=q.overview();
+    assert.deepEqual(overview.quota,{available:0,total:0});
+    assert.ok(overview.quota_details.accounts.every(a=>a.unavailableReason && !a.canAccept && a.standardSlots===0 && a.usedSeconds===0));
+    assert.deepEqual(q.overview({compact:true,projectId:services.repos.content.listProjects()[0].id}).quota,overview.quota);
+    assert.throws(()=>q.enqueue(shot.id,'blocked'),{code:'daily_limit'});
+  };
+  checkBlocked(queue);
+  t.mock.timers.tick(120000);
+  const restarted=createDoubaoQueue(services);
+  restarted.reportAccounts('win',restricted.map(a=>a.label));
+  checkBlocked(restarted);
+  const personal={label:'用户123456 免费体验',quotaKey:'pure'};
+  restarted.claim('mac',[restricted[0],personal]);
+  restarted.enqueue(shot.id,'personal');
+  assert.equal(restarted.claim('win',restricted).task,null);
+  assert.equal(restarted.claim('mac',[restricted[0],personal]).task.account_label,personal.label);
+  const adjusted=restarted.seedManualUsage({quotaKey:restricted[0].quotaKey,extraSeconds:0});
+  assert.equal(adjusted.canAccept,false);
+});
+
+test('legacy account snapshots and already prepared restricted tasks follow the same policy',t=>{
+  const {queue,shot,services}=setup(t);
+  const task=queue.enqueue(shot.id,'legacy-org');
+  queue.claim('mac',accounts);
+  queue.update(task.id,'mac','prepared');
+  services.db.prepare('UPDATE doubao_local_tasks SET account_label=? WHERE id=?').run('甲 飞书个人版',task.id);
+  queue.reportAccounts('mac',['用户158118 用户158118的组织']);
+  services.db.prepare('UPDATE doubao_local_account_pools SET quota_keys_json=?,accounts_json=NULL WHERE worker_id=?')
+    .run(JSON.stringify(['user-a','doubao-158118']),'mac');
+  const restarted=createDoubaoQueue(services);
+  assert.deepEqual(restarted.overview().quota,{available:0,total:0});
+  assert.throws(()=>restarted.update(task.id,'mac','submitting'),{code:'daily_limit'});
+  assert.equal(restarted.get(task.id).state,'cancelled');
+  assert.equal(restarted.overview().waiting.length,1);
+  const individual={label:'C7 王城淇',quotaKey:'c7'};
+  assert.equal(restarted.claim('mac',[individual]).task.account_label,individual.label);
 });

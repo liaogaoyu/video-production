@@ -136,6 +136,14 @@ function organizationAccount(label) {
     !['飞书个人版', '免费体验', '体验套餐'].includes(parts.at(-1));
 }
 
+function unavailableAccountReason(label) {
+  if (!label) return '等待执行器确认账号';
+  const name = label.normalize('NFKC').trim().replace(/\s+/gu, ' ');
+  if (/^飞书| 飞书/u.test(name)) return '飞书号长期停用';
+  if (organizationAccount(name.replace(/ (?:免费体验|体验套餐)$/u, ''))) return '组织号长期停用';
+  return null;
+}
+
 function createDoubaoQueue(services) {
   const { db } = services;
   db.exec(`CREATE TABLE IF NOT EXISTS doubao_local_tasks (
@@ -189,6 +197,28 @@ function createDoubaoQueue(services) {
     db.exec('ALTER TABLE doubao_local_usage_seed ADD COLUMN used_seconds INTEGER');
     db.prepare(`UPDATE doubao_local_usage_seed SET used_seconds = used * ${LEGACY_USED_SLOT_SECONDS} WHERE used_seconds IS NULL`).run();
   }
+  // Older pools stored only quota keys. Restore their labels before calculating any capacity.
+  transaction(db, () => {
+    const columns = db.prepare('PRAGMA table_info(doubao_local_account_pools)').all();
+    if (!columns.some(column => column.name === 'accounts_json')) {
+      db.exec('ALTER TABLE doubao_local_account_pools ADD COLUMN accounts_json TEXT');
+    }
+    const legacy = db.prepare(`SELECT p.worker_id,p.quota_keys_json,r.labels_json FROM doubao_local_account_pools p
+      LEFT JOIN doubao_local_account_reports r USING(worker_id) WHERE p.accounts_json IS NULL`).all();
+    const lastLabel = db.prepare(`SELECT account_label FROM doubao_local_tasks WHERE quota_key=? AND account_label IS NOT NULL
+      ORDER BY (worker_id=?) DESC,updated_at DESC,rowid DESC LIMIT 1`);
+    const save = db.prepare('UPDATE doubao_local_account_pools SET accounts_json=? WHERE worker_id=?');
+    for (const pool of legacy) {
+      const reported = JSON.parse(pool.labels_json || '[]');
+      const accounts = JSON.parse(pool.quota_keys_json).map(quotaKey => {
+        const numeric = /^doubao-(\d+)$/.exec(quotaKey);
+        const candidates = numeric ? reported.filter(label => label.trim().split(/\s+/u)[0] === '用户' + numeric[1]) : [];
+        const label = candidates.length === 1 ? candidates[0] : lastLabel.get(quotaKey, pool.worker_id)?.account_label;
+        return {quotaKey, label:label || null};
+      });
+      save.run(JSON.stringify(accounts), pool.worker_id);
+    }
+  });
   const activeStates = "state NOT IN ('queued','succeeded','cancelled','failed')";
   transaction(db,()=>db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS doubao_one_task_per_worker
@@ -208,7 +238,7 @@ function createDoubaoQueue(services) {
         : usedCount * LEGACY_USED_SLOT_SECONDS;
     return { usedCount, usedSeconds };
   }
-  function accountUsage(key, date, excludeId = '') {
+  function accountUsage(key, date, excludeId = '', unavailableReason = null) {
     // The worker records this note only after verifying the rejection on the task's own canvas.
     const row = db.prepare(`SELECT COUNT(*) AS used_count, COALESCE(SUM(duration), 0) AS used_seconds,
       COALESCE(SUM(CASE WHEN state='succeeded' THEN duration ELSE 0 END), 0) AS succeeded_seconds FROM doubao_local_tasks
@@ -219,9 +249,10 @@ function createDoubaoQueue(services) {
     const dbSeconds = Number(row?.used_seconds || 0);
     const usedCount = dbCount + seed.usedCount;
     const usedSeconds = dbSeconds + seed.usedSeconds;
-    const canAccept = usedSeconds < DAILY_PRE_SUBMIT_SECONDS_LIMIT && usedCount < MAX_TASKS_PER_ACCOUNT_PER_DAY;
+    const canAccept = !unavailableReason && usedSeconds < DAILY_PRE_SUBMIT_SECONDS_LIMIT && usedCount < MAX_TASKS_PER_ACCOUNT_PER_DAY;
     return {
       quotaKey: key,
+      unavailableReason,
       dbCount,
       dbSeconds,
       succeededSeconds: Number(row.succeeded_seconds),
@@ -231,20 +262,34 @@ function createDoubaoQueue(services) {
       usedSeconds,
       canAccept,
       remainingBeforeLimit: canAccept ? packableHeadroomSeconds(usedSeconds, usedCount) : 0,
-      standardSlots: standardSlotsForUsage(usedSeconds, usedCount),
+      standardSlots: canAccept ? standardSlotsForUsage(usedSeconds, usedCount) : 0,
     };
   }
-  function activePoolKeys() {
-    return db.prepare(`SELECT DISTINCT entries.value AS quota_key FROM doubao_local_account_pools pools
-      LEFT JOIN doubao_local_devices devices ON devices.id=pools.worker_id
-      JOIN json_each(pools.quota_keys_json) entries WHERE devices.revoked_at IS NULL
-      ORDER BY entries.value`).all().map(row => row.quota_key);
+  function activePoolAccounts() {
+    const pools = db.prepare(`SELECT p.accounts_json FROM doubao_local_account_pools p
+      LEFT JOIN doubao_local_devices d ON d.id=p.worker_id WHERE d.revoked_at IS NULL ORDER BY p.worker_id`).all();
+    const byKey = new Map();
+    for (const pool of pools) {
+      for (const {quotaKey, label} of JSON.parse(pool.accounts_json)) {
+        const unavailableReason = unavailableAccountReason(label);
+        // One quota can have multiple profiles. Only its permitted profiles can be dispatched.
+        const current = byKey.get(quotaKey);
+        if (!current || (current.unavailableReason && (!unavailableReason || !current.accountLabel))) {
+          byKey.set(quotaKey, {quotaKey, accountLabel:label, unavailableReason});
+        }
+      }
+    }
+    return [...byKey.values()].sort((a,b) => a.quotaKey.localeCompare(b.quotaKey));
   }
-  function simulateQueueOnPool(keys, queuedTasks, today) {
-    const states = keys.map((quotaKey, order) => {
-      const usage = accountUsage(quotaKey, today);
-      return { quotaKey, usedSeconds: usage.usedSeconds, usedCount: usage.usedCount, order };
-    });
+  function poolUsage() {
+    const today = day();
+    return activePoolAccounts().map(({quotaKey, accountLabel, unavailableReason}) => ({
+      ...accountUsage(quotaKey, today, '', unavailableReason), accountLabel,
+    }));
+  }
+  function simulateQueueOnPool(accounts, queuedTasks) {
+    const states = accounts.filter(account => !account.unavailableReason)
+      .map(({quotaKey, usedSeconds, usedCount}, order) => ({quotaKey, usedSeconds, usedCount, order}));
     const pending = queuedTasks.map((task, order) => ({
       id: task.id ?? `sim-${order}`,
       duration: Number(task.duration) || 10,
@@ -264,26 +309,14 @@ function createDoubaoQueue(services) {
     return { allFit: true, remainingAccounts: states, unplacedCount: 0 };
   }
   function queueQuotaDetails(queuedTasks) {
-    const keys = activePoolKeys();
-    if (!keys.length) return null;
-    const today = day();
-    const labelRows = db.prepare(
-      'SELECT quota_key, account_label FROM doubao_local_tasks WHERE quota_key IS NOT NULL AND account_label IS NOT NULL ORDER BY updated_at DESC, rowid DESC'
-    ).all();
-    const labelsByKey = new Map();
-    for (const row of labelRows) {
-      if (!labelsByKey.has(row.quota_key)) labelsByKey.set(row.quota_key, row.account_label);
-    }
-    const perAccount = keys.map(key => ({
-      ...accountUsage(key, today),
-      accountLabel: labelsByKey.get(key) || null,
-    }));
-    const sim = simulateQueueOnPool(keys, queuedTasks, today);
+    const perAccount = poolUsage();
+    if (!perAccount.length) return null;
+    const sim = simulateQueueOnPool(perAccount, queuedTasks);
     const available = sim.remainingAccounts.reduce(
       (total, acc) => total + standardSlotsForUsage(acc.usedSeconds, acc.usedCount),
       0,
     );
-    const total = keys.length * standardSlotsForUsage(0, 0);
+    const total = sim.remainingAccounts.length * standardSlotsForUsage(0, 0);
     const openAccounts = sim.remainingAccounts.filter(
       acc => acc.usedSeconds < DAILY_PRE_SUBMIT_SECONDS_LIMIT && acc.usedCount < MAX_TASKS_PER_ACCOUNT_PER_DAY,
     ).length;
@@ -308,10 +341,12 @@ function createDoubaoQueue(services) {
     };
   }
   function checkQueueQuota(newDuration) {
-    const keys = activePoolKeys();
-    if (!keys.length) return;
+    const accounts = poolUsage();
+    if (!accounts.length) return;
+    if (accounts.every(account => account.unavailableReason))
+      throw new ApiError(409, 'daily_limit', '当前账号池没有可派单的豆包个人号');
     const queuedTasks = db.prepare("SELECT id, duration FROM doubao_local_tasks WHERE state='queued' ORDER BY created_at,rowid").all();
-    const sim = simulateQueueOnPool(keys, [...queuedTasks, { id: '__incoming__', duration: Number(newDuration) || 10 }], day());
+    const sim = simulateQueueOnPool(accounts, [...queuedTasks, { id: '__incoming__', duration: Number(newDuration) || 10 }]);
     if (!sim.allFit) {
       throw new ApiError(409, 'daily_limit', '本地豆包今日额度已用完，任务未入队');
     }
@@ -360,11 +395,13 @@ function createDoubaoQueue(services) {
     return transaction(db, () => {
       const excluded=new Set(db.prepare('SELECT account_label FROM doubao_local_excluded_accounts WHERE worker_id=?')
         .all(workerId).map(row=>row.account_label));
-      const eligible=accounts.filter(account=>!excluded.has(account.label));
-      const keys=JSON.stringify([...new Set(eligible.map(account=>account.quotaKey))].sort());
-      db.prepare(`INSERT INTO doubao_local_account_pools(worker_id,quota_keys_json) VALUES(?,?)
-        ON CONFLICT(worker_id) DO UPDATE SET quota_keys_json=excluded.quota_keys_json
-        WHERE quota_keys_json<>excluded.quota_keys_json`).run(workerId,keys);
+      const reported=accounts.filter(account=>!excluded.has(account.label));
+      const eligible=reported.filter(account=>!unavailableAccountReason(account.label));
+      const snapshot=JSON.stringify(reported.map(({quotaKey,label})=>({quotaKey,label})));
+      const keys=JSON.stringify([...new Set(reported.map(account=>account.quotaKey))].sort());
+      db.prepare(`INSERT INTO doubao_local_account_pools(worker_id,quota_keys_json,accounts_json) VALUES(?,?,?)
+        ON CONFLICT(worker_id) DO UPDATE SET quota_keys_json=excluded.quota_keys_json,accounts_json=excluded.accounts_json
+        WHERE accounts_json IS NOT excluded.accounts_json`).run(workerId,keys,snapshot);
       const today = day();
       for(const account of eligible) {
         const hasCount = account.usedToday !== undefined;
@@ -468,9 +505,10 @@ function createDoubaoQueue(services) {
         ORDER BY t.updated_at DESC,t.rowid DESC LIMIT 200`).all(...args);
       const queued = db.prepare("SELECT id,duration FROM doubao_local_tasks WHERE state='queued' ORDER BY created_at,rowid").all();
       const count = db.prepare("SELECT count(*) n FROM doubao_local_tasks WHERE state NOT IN ('succeeded','failed','cancelled')").get().n;
-      const keys = activePoolKeys();
-      const quota = keys.length ? {available:simulateQueueOnPool(keys,queued,day()).remainingAccounts.reduce(
-        (sum,a)=>sum+standardSlotsForUsage(a.usedSeconds,a.usedCount),0),total:keys.length*standardSlotsForUsage(0,0)} : null;
+      const accounts = poolUsage();
+      const {remainingAccounts} = simulateQueueOnPool(accounts,queued);
+      const quota = accounts.length ? {available:remainingAccounts.reduce(
+        (sum,a)=>sum+standardSlotsForUsage(a.usedSeconds,a.usedCount),0),total:remainingAccounts.length*standardSlotsForUsage(0,0)} : null;
       const {seen_at}=db.prepare(`SELECT MAX(w.seen_at) AS seen_at FROM doubao_local_worker_status w LEFT JOIN
         doubao_local_devices d ON d.id=w.worker_id WHERE d.revoked_at IS NULL`).get();
       return {active,waiting,recent, count,quota,worker:{seen_at,online:!!seen_at&&Date.now()-Date.parse(seen_at)<60000}};
@@ -532,13 +570,13 @@ function createDoubaoQueue(services) {
       return get(id);
     });
   }
-  function queueReplacement(task, now) {
+  function queueReplacement(task, now, note = '原账号今日额度已用完，等待其他账号领取') {
     // Keep the original attempt for history and use a fresh ID for the worker's canvas.
     db.prepare(`INSERT INTO doubao_local_tasks
       (id,request_key,created_at,updated_at,shot_id,project_id,prompt,references_json,prompt_original,duration,ratio,model,note)
       SELECT ?,?,?,?,shot_id,project_id,prompt,references_json,prompt_original,duration,ratio,model,?
       FROM doubao_local_tasks WHERE id=? ON CONFLICT(request_key) DO NOTHING`)
-      .run(crypto.randomUUID(), 'quota-retry-' + task.id, now, now, '原账号今日额度已用完，等待其他账号领取', task.id);
+      .run(crypto.randomUUID(), 'quota-retry-' + task.id, now, now, note, task.id);
   }
   function update(id, workerId, state, note = '') {
     const result = transaction(db, () => {
@@ -558,12 +596,13 @@ function createDoubaoQueue(services) {
         throw new ApiError(409, 'invalid_transition', '任务状态不允许此操作');
       if (state === 'submitting' && task.state !== 'submitting') {
         const today=day();
-        if (!accountUsage(task.quota_key,today,id).canAccept) {
+        const reason = unavailableAccountReason(task.account_label);
+        if (!accountUsage(task.quota_key,today,id,reason).canAccept) {
           const now = new Date().toISOString();
           db.prepare("UPDATE doubao_local_tasks SET state='cancelled',note=?,updated_at=? WHERE id=?")
-            .run('提交前账号额度已用完，已安排换号', now, id);
-          queueReplacement(task, now);
-          return null;
+            .run(reason ? reason+'，已安排换号' : '提交前账号额度已用完，已安排换号', now, id);
+          queueReplacement(task, now, reason ? reason+'，等待其他账号领取' : undefined);
+          return new ApiError(409,'daily_limit',reason ? reason+'，已自动换号排队' : '账号今日额度已用完，已自动换号排队');
         }
         db.prepare('UPDATE doubao_local_tasks SET quota_day=? WHERE id=?').run(today,id);
       }
@@ -581,7 +620,7 @@ function createDoubaoQueue(services) {
         .run(state, String(note).slice(0,1000), now, id);
       return get(id);
     });
-    if (!result) throw new ApiError(409,'daily_limit','账号今日额度已用完，已自动换号排队');
+    if (result instanceof ApiError) throw result;
     return result;
   }
   async function upload(id, workerId, bytes) {
@@ -659,7 +698,8 @@ function createDoubaoQueue(services) {
       db.prepare(`INSERT INTO doubao_local_usage_seed(quota_key,quota_day,used,used_seconds) VALUES(?,?,?,?)
         ON CONFLICT(quota_key,quota_day) DO UPDATE SET used=excluded.used, used_seconds=excluded.used_seconds`)
         .run(resolvedKey, targetDay, seedCount, seedSeconds);
-      return accountUsage(resolvedKey, targetDay);
+      const account = activePoolAccounts().find(row => row.quotaKey === resolvedKey);
+      return accountUsage(resolvedKey, targetDay, '', account?.unavailableReason || null);
     });
   }
   return { enqueue, claim, update, upload, get, cancel, resume, progress, reportAccounts, seedManualUsage, overview, list: () => db.prepare('SELECT * FROM doubao_local_tasks ORDER BY created_at DESC,rowid DESC LIMIT 200').all() };
