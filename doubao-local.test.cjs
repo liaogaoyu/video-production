@@ -1257,7 +1257,7 @@ test('organization and Feishu profiles stay unavailable across devices, midnight
   const checkBlocked=q=>{
     const overview=q.overview();
     assert.deepEqual(overview.quota,{available:0,total:0});
-    assert.ok(overview.quota_details.accounts.every(a=>a.unavailableReason && !a.canAccept && a.standardSlots===0 && a.usedSeconds===0));
+    assert.ok(overview.quota_details.accounts.every(a=>a.status==='disabled' && !a.canAccept && a.standardSlots===0 && a.usedSeconds===0));
     assert.deepEqual(q.overview({compact:true,projectId:services.repos.content.listProjects()[0].id}).quota,overview.quota);
     assert.throws(()=>q.enqueue(shot.id,'blocked'),{code:'daily_limit'});
   };

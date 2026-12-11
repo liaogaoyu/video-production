@@ -12,7 +12,7 @@ type LocalTask = {
 type AccountUsage = {
   quotaKey:string; accountLabel?:string|null; dbCount:number; dbSeconds:number;
   succeededSeconds:number; seedCount:number; seedSeconds:number; usedCount:number; usedSeconds:number;
-  unavailableReason?:string|null; canAccept:boolean; remainingBeforeLimit:number; standardSlots:number;
+  status?:'available'|'disabled'; canAccept:boolean; remainingBeforeLimit:number; standardSlots:number;
 };
 type QuotaDetails = {
   mode:string; preSubmitSecondsLimit:number; maxTasksPerDay:number;
@@ -256,7 +256,7 @@ export function DoubaoLocal({shotId, checkedIds, projectId, episode, saved, queu
                   setSeedTarget(acc.accountLabel||acc.quotaKey);
                   setSeedSeconds(acc.usedSeconds||0);
                 }}>
-                {acc.accountLabel||acc.quotaKey}：成功生成 {acc.succeededSeconds} 秒 · {acc.canAccept?(acc.remainingBeforeLimit>=4?`可再凑 ${acc.remainingBeforeLimit}s + 15s`:'还可再接 1 条（最长 15s）'):(acc.unavailableReason || '已满门槛')}
+                {acc.accountLabel||acc.quotaKey}：成功生成 {acc.succeededSeconds} 秒 · {acc.canAccept?(acc.remainingBeforeLimit>=4?`可再凑 ${acc.remainingBeforeLimit}s + 15s`:'还可再接 1 条（最长 15s）'):(acc.status==='disabled'?'不可用':'已满门槛')}
               </Tag>)}
             </Space>
             <Space wrap>
