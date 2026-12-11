@@ -1292,3 +1292,22 @@ test('legacy account snapshots and already prepared restricted tasks follow the 
   const individual={label:'C7 王城淇',quotaKey:'c7'};
   assert.equal(restarted.claim('mac',[individual]).task.account_label,individual.label);
 });
+
+test('account-specific tests wait for their named account and never fall back after a missing login or rejected quota',t=>{
+  const {queue,shot}=setup(t);
+  queue.claim('win',accounts);
+  const targetQuotaKey=accounts[1].quotaKey;
+  const task=queue.enqueue(shot.id,'pinned',{targetQuotaKey});
+  assert.equal(queue.claim('other',[accounts[0]]).task,null);
+  const regular=queue.enqueue(shot.id,'regular');
+  assert.equal(queue.claim('other',[accounts[0]]).task.id,regular.id);
+  assert.equal(queue.claim('win',accounts).task.id,task.id);
+  assert.equal(queue.get(task.id).account_label,accounts[1].label);
+  assert.equal(queue.update(task.id,'win','account_missing').state,'cancelled');
+  assert.equal(queue.overview().waiting.length,0);
+  const second=queue.enqueue(shot.id,'pinned-two',{targetQuotaKey});
+  assert.equal(queue.claim('another',[accounts[1]]).task.id,second.id);
+  for (const state of ['prepared','submitting','failed']) queue.update(second.id,'another',state,state==='failed'?'今日额度不足':'');
+  assert.equal(queue.get(second.id).state,'failed');
+  assert.equal(queue.overview().waiting.length,0);
+});

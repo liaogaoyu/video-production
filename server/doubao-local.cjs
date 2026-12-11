@@ -49,7 +49,11 @@ function selectNextAssignment(accountStates, queuedTasks, options = {}) {
     .filter(a => a && a.usedSeconds < limit && a.usedCount < maxTasks);
   if (!openAccounts.length || !Array.isArray(queuedTasks) || !queuedTasks.length) return null;
 
-  const windowTasks = queuedTasks.slice(0, PACK_WINDOW_SIZE).map((task, idx) => ({
+  const targeted = queuedTasks.find(task => task.target_quota_key && openAccounts.some(a => a.quotaKey === task.target_quota_key));
+  if (targeted) return { account:openAccounts.find(a => a.quotaKey === targeted.target_quota_key), task:targeted, strategy:'targeted' };
+  const ordinary = queuedTasks.filter(task => !task.target_quota_key);
+  if (!ordinary.length) return null;
+  const windowTasks = ordinary.slice(0, PACK_WINDOW_SIZE).map((task, idx) => ({
     ...task,
     duration: Number(task.duration) || 10,
     order: task.order ?? idx,
@@ -179,6 +183,7 @@ function createDoubaoQueue(services) {
     completed INTEGER, total INTEGER, seen_at TEXT NOT NULL
   );`);
   const columns=db.prepare('PRAGMA table_info(doubao_local_tasks)').all().map(column=>column.name);
+  if(!columns.includes('target_quota_key')) db.exec('ALTER TABLE doubao_local_tasks ADD COLUMN target_quota_key TEXT');
   if(!columns.includes('references_json')) db.exec("ALTER TABLE doubao_local_tasks ADD COLUMN references_json TEXT NOT NULL DEFAULT '[]'");
   if(!columns.includes('prompt_original')) db.exec("ALTER TABLE doubao_local_tasks ADD COLUMN prompt_original TEXT NOT NULL DEFAULT ''");
   if(!columns.includes('duration')) db.exec('ALTER TABLE doubao_local_tasks ADD COLUMN duration INTEGER NOT NULL DEFAULT 10');
@@ -300,13 +305,14 @@ function createDoubaoQueue(services) {
       .map(({quotaKey, usedSeconds, usedCount}, order) => ({quotaKey, usedSeconds, usedCount, order}));
     const pending = queuedTasks.map((task, order) => ({
       id: task.id ?? `sim-${order}`,
+      target_quota_key: task.target_quota_key,
       duration: Number(task.duration) || 10,
       order,
     }));
     while (pending.length) {
       const pick = selectNextAssignment(states, pending);
       if (!pick) {
-        return { allFit: false, remainingAccounts: states, unplacedCount: pending.length };
+        return { unplaced: pending, remainingAccounts: states };
       }
       pick.account.usedSeconds += pick.task.duration;
       pick.account.usedCount += 1;
@@ -314,7 +320,7 @@ function createDoubaoQueue(services) {
       if (idx >= 0) pending.splice(idx, 1);
       else pending.shift();
     }
-    return { allFit: true, remainingAccounts: states, unplacedCount: 0 };
+    return { unplaced: [], remainingAccounts: states };
   }
   function queueQuotaDetails(queuedTasks) {
     const perAccount = poolUsage();
@@ -348,25 +354,25 @@ function createDoubaoQueue(services) {
       },
     };
   }
-  function checkQueueQuota(newDuration) {
+  function checkQueueQuota(newDuration, targetQuotaKey) {
     const accounts = poolUsage();
-    if (!accounts.length) return;
+    if (!accounts.length && !targetQuotaKey) return;
     if (accounts.every(account => account.status === 'disabled'))
       throw new ApiError(409, 'daily_limit', '当前账号池没有可派单的豆包个人号');
-    const queuedTasks = db.prepare("SELECT id, duration FROM doubao_local_tasks WHERE state='queued' ORDER BY created_at,rowid").all();
-    const sim = simulateQueueOnPool(accounts, [...queuedTasks, { id: '__incoming__', duration: Number(newDuration) || 10 }]);
-    if (!sim.allFit) {
+    const queuedTasks = db.prepare("SELECT id, duration,target_quota_key FROM doubao_local_tasks WHERE state='queued' ORDER BY created_at,rowid").all();
+    const sim = simulateQueueOnPool(accounts, [...queuedTasks, { id: '__incoming__', duration: Number(newDuration) || 10, target_quota_key:targetQuotaKey }]);
+    if (sim.unplaced.some(task => task.id==='__incoming__' || !task.target_quota_key || task.target_quota_key===targetQuotaKey)) {
       throw new ApiError(409, 'daily_limit', '本地豆包今日额度已用完，任务未入队');
     }
   }
-  function enqueue(shotId, requestKey, { postProductionSubtitles = false } = {}) {
+  function enqueue(shotId, requestKey, { postProductionSubtitles = false, targetQuotaKey = null } = {}) {
     if(typeof shotId!=='string'||!shotId||shotId.length>100) throw new ApiError(400,'shot_required','请选择分镜');
     if (typeof requestKey !== 'string' || !requestKey || requestKey.length > 100)
       throw new ApiError(400, 'request_key_required', '请提供唯一请求编号');
     return transaction(db, () => {
       const old = db.prepare('SELECT * FROM doubao_local_tasks WHERE request_key=?').get(requestKey);
       if (old) {
-        if (old.shot_id !== shotId) throw new ApiError(409, 'key_conflict', '请求编号已用于其他分镜');
+        if (old.shot_id !== shotId || old.target_quota_key !== targetQuotaKey) throw new ApiError(409, 'key_conflict', '请求编号已用于其他分镜');
         return old;
       }
       const shot = db.prepare('SELECT * FROM shots WHERE id=? AND deleted_at IS NULL').get(shotId);
@@ -377,14 +383,14 @@ function createDoubaoQueue(services) {
         throw new ApiError(422,'unsupported_duration','本地豆包支持4至15秒镜头');
       const ratio=db.prepare('SELECT ratio FROM projects WHERE id=?').get(shot.project_id).ratio;
       if(!['16:9','9:16','1:1','3:4','4:3','21:9'].includes(ratio)) throw new ApiError(422,'unsupported_ratio','豆包不支持项目当前画幅');
-      checkQueueQuota(shot.duration);
+      checkQueueQuota(shot.duration,targetQuotaKey);
       const binding=freezeReferences(services,shot);
       const prompt = postProductionSubtitles
         ? binding.prompt + '\n\n【后期字幕】请保留对白原声和口型。生成画面时禁止叠加字幕、台词文字或标题，画面字幕由后期工具添加。'
         : binding.prompt;
       const id = crypto.randomUUID(), now = new Date().toISOString();
-      db.prepare(`INSERT INTO doubao_local_tasks(id,shot_id,project_id,prompt,request_key,created_at,updated_at,references_json,prompt_original,duration,ratio,model)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, shotId, shot.project_id, prompt, requestKey, now, now,JSON.stringify(binding.references),shot.prompt,shot.duration,ratio,'Seedance 2.0 Fast');
+      db.prepare(`INSERT INTO doubao_local_tasks(id,shot_id,project_id,prompt,request_key,created_at,updated_at,references_json,prompt_original,duration,ratio,model,target_quota_key)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, shotId, shot.project_id, prompt, requestKey, now, now,JSON.stringify(binding.references),shot.prompt,shot.duration,ratio,'Seedance 2.0 Fast',targetQuotaKey);
       return get(id);
     });
   }
@@ -456,7 +462,7 @@ function createDoubaoQueue(services) {
         });
       });
       if (!openStates.length) return { task: null, reason: anyLocked ? 'desktop_locked' : 'daily_limit' };
-      const queuedTasks = db.prepare("SELECT id, duration FROM doubao_local_tasks WHERE state='queued' ORDER BY created_at,rowid").all();
+      const queuedTasks = db.prepare("SELECT id, duration,target_quota_key FROM doubao_local_tasks WHERE state='queued' ORDER BY created_at,rowid").all();
       if (!queuedTasks.length) return { task: null, reason: 'empty' };
       const pick = selectNextAssignment(openStates, queuedTasks);
       if (!pick) return { task: null, reason: 'daily_limit' };
@@ -515,7 +521,7 @@ function createDoubaoQueue(services) {
         WHERE ${scope} AND t.state NOT IN ('queued','succeeded','failed','cancelled') ORDER BY t.created_at,t.rowid`).all(...args);
       const recent = db.prepare(`SELECT ${fields} ${joins} WHERE ${scope} AND t.state IN ('succeeded','failed','cancelled')
         ORDER BY t.updated_at DESC,t.rowid DESC LIMIT 200`).all(...args);
-      const queued = db.prepare("SELECT id,duration FROM doubao_local_tasks WHERE state='queued' ORDER BY created_at,rowid").all();
+      const queued = db.prepare("SELECT id,duration,target_quota_key FROM doubao_local_tasks WHERE state='queued' ORDER BY created_at,rowid").all();
       const count = db.prepare("SELECT count(*) n FROM doubao_local_tasks WHERE state NOT IN ('succeeded','failed','cancelled')").get().n;
       const accounts = poolUsage();
       const {remainingAccounts} = simulateQueueOnPool(accounts,queued);
@@ -525,7 +531,7 @@ function createDoubaoQueue(services) {
         doubao_local_devices d ON d.id=w.worker_id WHERE d.revoked_at IS NULL`).get();
       return {active,waiting,recent, count,quota,worker:{seen_at,online:!!seen_at&&Date.now()-Date.parse(seen_at)<60000}};
     }
-    const fields=`t.id,t.shot_id,t.state,t.note,t.account_label,t.duration,t.created_at,t.updated_at,
+    const fields=`t.id,t.shot_id,t.state,t.note,t.account_label,t.target_quota_key,t.duration,t.created_at,t.updated_at,
       p.name AS project_name,s.episode,s.number,s.title,
       w.phase,w.completed,w.total,w.seen_at,w.interruption_json`;
     const joins=`FROM doubao_local_tasks t JOIN projects p ON p.id=t.project_id LEFT JOIN shots s ON s.id=t.shot_id
@@ -598,6 +604,12 @@ function createDoubaoQueue(services) {
           throw new ApiError(409,'already_submitting','只可换号处理尚未提交的任务');
         db.prepare('INSERT OR IGNORE INTO doubao_local_excluded_accounts(worker_id,account_label) VALUES(?,?)')
           .run(workerId,task.account_label);
+        if (task.target_quota_key) {
+          db.prepare("UPDATE doubao_local_tasks SET state='cancelled',note=?,updated_at=? WHERE id=?")
+            .run('指定账号未出现在执行器的登录列表中，未提交生成',new Date().toISOString(),id);
+          db.prepare('DELETE FROM doubao_local_worker_status WHERE worker_id=? AND task_id=?').run(workerId,id);
+          return get(id);
+        }
         db.prepare(`UPDATE doubao_local_tasks SET state='queued',worker_id=NULL,account_label=NULL,
           quota_key=NULL,quota_day=NULL,note=?,updated_at=? WHERE id=?`)
           .run('原账号已从豆包列表移除，等待分配其他账号',new Date().toISOString(),id);
@@ -611,6 +623,11 @@ function createDoubaoQueue(services) {
         const profile = workerAccounts(workerId).find(a => a.quotaKey === task.quota_key && a.label === task.account_label);
         const status = profile?.status || defaultAccountStatus(task.account_label);
         if (!accountUsage(task.quota_key,today,id,status).canAccept) {
+          if (task.target_quota_key) {
+            const note = status === 'disabled' ? '指定账号不可用，未提交生成' : '指定账号今日额度已用完，未提交生成';
+            db.prepare("UPDATE doubao_local_tasks SET state='cancelled',note=?,updated_at=? WHERE id=?").run(note,new Date().toISOString(),id);
+            return new ApiError(409,'daily_limit',note);
+          }
           const reason = status === 'disabled' ? '账号不可用' : '';
           const now = new Date().toISOString();
           db.prepare("UPDATE doubao_local_tasks SET state='cancelled',note=?,updated_at=? WHERE id=?")
@@ -628,7 +645,7 @@ function createDoubaoQueue(services) {
         const seed = seedUsage(task.quota_key, date);
         seedManualUsage({quotaKey:task.quota_key, quotaDay:date, usedCount:seed.usedCount,
           extraSeconds:Math.max(seed.usedSeconds, DAILY_PRE_SUBMIT_SECONDS_LIMIT)});
-        queueReplacement(task, now);
+        if (!task.target_quota_key) queueReplacement(task, now);
       }
       db.prepare('UPDATE doubao_local_tasks SET state=?,note=?,updated_at=? WHERE id=?')
         .run(state, String(note).slice(0,1000), now, id);
